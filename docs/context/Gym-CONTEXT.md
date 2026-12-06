@@ -31,13 +31,16 @@ days; runs are mostly evenings (often running home via Regent's Park).
 | Wed | Upper B (pull) + core | – |
 | Thu | Rest / mobility | Zone 2 run |
 | Fri | Circuit | – |
-| Sat | Easy 45–75min bike ride, or time trial (weeks 7, 11) | – |
+| Sat | Rest, or time trial (weeks 7, 11) | – |
 | Sun | Long run | – |
 
 - At most 2 upper sessions and 2 circuits a week; the circuit count varies
   by week (0 in race week) — see the progression table in
   Running-CONTEXT.md. No Saturday circuit.
-- Commute is walking (~30 min) — untracked, like competitive sport (golf,
+- Priorities: every run and the week's first circuit are essential.
+  Upper-body gym, the second circuit and the circuit add-ons are optional.
+- Commute is normally a 10-minute cycle (sometimes a walk, or a run when it
+  doubles as a plan run). It's untracked, like competitive sport (golf,
   padel, tennis, football), which counts as active recovery, not training.
 
 No injuries. Ollie is cautious about injury as running volume builds —

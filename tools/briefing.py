@@ -49,7 +49,8 @@ def _gym_today(due: dict, plan_label: str, week: dict) -> str:
     if session_type in UPPER_LABELS:
         return UPPER_LABELS[session_type]
     if session_type == "circuit":
-        return circuit_label(week)
+        # The week's first circuit is the key one, even when made up on another day.
+        return circuit_label(week, essential=(due.get("cycle_position") or "").startswith("circuit 1/"))
     if due.get("make_up"):
         return f"{plan_label} (or make up the missed {due['make_up']} session)"
     return plan_label

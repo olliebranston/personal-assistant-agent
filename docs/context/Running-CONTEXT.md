@@ -134,7 +134,7 @@ The cut-offs are judgement calls, and Ollie kept them. A stricter set (≤1:35 /
 | Wed | Upper B (pull) + core | – |
 | Thu | Rest / mobility | Zone 2 run (long way home via Regent's Park) |
 | Fri | Circuit | – |
-| Sat | Easy 45–75min bike ride, or the time trial (wks 7, 11) | – |
+| Sat | Rest, or the time trial (wks 7, 11) | – |
 | Sun | Long run | – |
 
 **Gym limits:**
@@ -147,7 +147,15 @@ Robin works this out from weekly quotas rather than a rolling rotation (`tools/g
 - A rest day can offer a missed upper session as a make-up, except on Sunday.
 - Race week never offers a circuit.
 
-**Not logged:** the walking commute (~30 min each way), the Saturday ride and competitive sport (golf, padel, tennis, football). None of these count as runs.
+**Commute:** normally a 10-minute cycle, sometimes a walk. Any weekday run can double as the commute: a longer route in, or home via Regent's Park. Every Sunday at 6pm Robin sends the week ahead (`bot/scheduler.py:_sunday_week_ahead`), listing each run with its pace and priority and flagging which could be the commute.
+
+**Not logged:** cycling and competitive sport (golf, padel, tennis, football). Neither counts as a run. Saturday was a 45–75min bike ride in v3; Ollie dropped it (Dec 2026) in favour of rest.
+
+**Priorities (Ollie, Dec 2026):**
+- **Essential:** every run, and the week's first circuit (the "key session").
+- **Optional:** upper-body gym, the second circuit, the circuit add-ons and strides. These are the first things to drop on a busy week.
+
+**Pace on every run:** `get_training_week` gives each run its own pace. TP (5:17/km) is race pace, used only for sections marked TP (first in week 13). Easy and long runs are slower; see Paces.
 
 ### The circuit (stability, proprioception, impact prep)
 

@@ -223,10 +223,10 @@ _SESSION_PLANS: dict[str, list[dict]] = {
         {"exercise": "jump squats", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
         {"exercise": "mountain climber push-ups", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
         {"exercise": "reverse lunges", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
-        {"exercise": "calf raises", "target_sets": 3, "target_reps": "15", "notes": "add-on after the circuit",
+        {"exercise": "calf raises", "target_sets": 3, "target_reps": "15", "notes": "optional add-on after the circuit",
          "addon": True},
         {"exercise": "step-ups", "target_sets": 3, "target_reps": "10 each leg",
-         "notes": "add-on after the circuit — or split squats", "addon": True},
+         "notes": "optional add-on after the circuit — or split squats", "addon": True},
     ],
     "legs": [
         {"exercise": "Bulgarian split squats", "target_sets": 4, "target_reps": "10", "notes": "do these first — brutal"},

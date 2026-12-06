@@ -52,7 +52,7 @@ _NO_MAKE_UP_FROM_WEEK = 18
 _LONG_RUN_DONE_FRACTION = 0.9
 UPPER_SESSIONS_PER_WEEK = 2
 
-_CIRCUIT_ADDON = "2-3 sets of calf raises + step-ups or split squats after the circuit"
+_CIRCUIT_ADDON = "optional: 2-3 sets of calf raises + step-ups or split squats after the circuit"
 
 _PACES = {
     "easy_zone2": "by heart rate (zone 2), conversational — roughly 6:10-6:45/km",
@@ -205,28 +205,61 @@ def circuit_days(week: dict) -> set[int]:
     return {1, 4} if week["circuits"]["count"] >= 2 else {1} if week["circuits"]["count"] == 1 else set()
 
 
-UPPER_LABELS = {"push": "Upper A (push) + core", "pull": "Upper B (pull) + core"}
+# Priorities (Ollie, Dec 2026): every run is essential, and so is the week's
+# first circuit (injury-proofing). Upper-body gym, a second circuit, the
+# circuit add-ons and strides are optional — the first things to drop on a
+# busy week. Labels carry the priority so every consumer shows it.
+UPPER_LABELS = {"push": "Upper A (push) + core — optional", "pull": "Upper B (pull) + core — optional"}
 
 
-def circuit_label(week: dict) -> str:
+def circuit_label(week: dict, essential: bool = True) -> str:
     c = week["circuits"]
-    return f"Circuit — {c['rounds']} rounds, 45s on / 15s off ({c['notes']})"
+    priority = "key session" if essential else "optional"
+    return f"Circuit — {c['rounds']} rounds, 45s on / 15s off ({c['notes']}) — {priority}"
 
 
 def _gym_label(week: dict, weekday: int) -> str:
     if weekday in circuit_days(week):
-        return circuit_label(week)
+        return circuit_label(week, essential=weekday == min(circuit_days(week)))
     if weekday == 0:
         return UPPER_LABELS["push"]
     if weekday == 2:
         return UPPER_LABELS["pull"]
-    if weekday == 5:
-        if week["runs"]["sat"]:
-            return "No bike ride — time trial day"
-        return "45-75min easy bike ride"
+    if weekday == 5 and week["runs"]["sat"]:
+        return "No gym — time trial day"
     if weekday == 6:
         return "No gym — long run day"
-    return "Rest / mobility"
+    return "Rest"
+
+
+# Run sessions whose fast parts are paced by effort (or, after the week 7
+# time trial, from its result) rather than a fixed number.
+_EFFORT_MARKERS = ("brisk", "800m", "1km at", "hill reps", "tempo", "time trial")
+
+
+def _run_pace(run: dict) -> str | None:
+    """Pace guidance for one planned run, so the target marathon pace only
+    ever appears next to sessions that actually use it."""
+    session = run["session"]
+    if run["race"]:
+        return None
+    if "TP" in session:
+        return f"marked sections at TP ({TARGET_PACE['pace']}); the rest at easy/long-run pace"
+    if any(marker in session for marker in _EFFORT_MARKERS):
+        return "fast parts by effort (see paces); warm-up and cool-down easy"
+    if "long run" in session:
+        return _PACES["long"]
+    return _PACES["easy_zone2"]
+
+
+def _run_view(run: dict) -> dict:
+    return {
+        "km": run["km"],
+        "session": run["session"],
+        "priority": "essential",
+        "pace": _run_pace(run),
+        "optional_extras": "strides" if "strides" in run["session"] else None,
+    }
 
 
 def _long_run_done(conn: sqlite3.Connection, week: dict) -> float | None:
@@ -304,7 +337,7 @@ def build_training_week(conn: sqlite3.Connection, day: date) -> dict:
         days.append({
             "date": d,
             "day": _DAY_NAMES[i],
-            "run": {"km": planned_run["km"], "session": planned_run["session"]} if planned_run else None,
+            "run": _run_view(planned_run) if planned_run else None,
             "gym": _gym_label(week, i),
             "logged_runs": [
                 {"run_type": r["run_type"], "distance_km": r["distance_km"],
@@ -338,7 +371,7 @@ def build_training_week(conn: sqlite3.Connection, day: date) -> dict:
             "logged": sum(1 for s in sessions if s["session_type"] in ("push", "pull")),
         },
         "long_run": _long_run_recommendation(conn, week),
-        "target_pace": TARGET_PACE,
+        "target_pace": {**TARGET_PACE, "use": "race pace - only for sections marked TP, never easy or long runs"},
         "paces": _PACES,
         "rules": _TRAINING_RULES,
     }

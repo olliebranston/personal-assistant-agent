@@ -213,7 +213,7 @@ def test_week_7_has_a_saturday_time_trial_and_no_bike_ride():
     assert week["week"] == 7
     saturday = week["days"][5]
     assert "time trial" in saturday["run"]["session"]
-    assert "No bike ride" in saturday["gym"]
+    assert saturday["gym"] == "No gym — time trial day"
 
 
 def test_pre_january_weeks_have_no_monday_run():
@@ -328,3 +328,38 @@ async def test_get_training_week_uses_london_date_and_offset(monkeypatch):
     assert (await get_training_week(conn))["week"] == 3
     assert (await get_training_week(conn, week_offset=1))["week"] == 4
     assert (await get_training_week(conn, week_offset=-3))["in_plan"] is False
+
+
+def test_saturday_is_rest_outside_time_trial_weeks():
+    conn = _make_conn()
+    assert build_training_week(conn, date(2026, 12, 9))["days"][5]["gym"] == "Rest"
+
+
+def test_every_run_is_essential_with_its_own_pace():
+    conn = _make_conn()
+    week1 = build_training_week(conn, date(2026, 12, 9))
+    tue, thu, sun = week1["days"][1]["run"], week1["days"][3]["run"], week1["days"][6]["run"]
+    assert tue["priority"] == thu["priority"] == sun["priority"] == "essential"
+    assert "zone 2" in tue["pace"] and "5:17" not in tue["pace"]
+    assert sun["pace"] == "roughly 6:00-6:30/km"
+    assert thu["optional_extras"] == "strides"
+    assert tue["optional_extras"] is None
+
+    week13 = build_training_week(conn, date(2027, 3, 2))
+    assert "TP (5:17/km)" in week13["days"][1]["run"]["pace"]
+    assert "TP" in week13["days"][6]["run"]["pace"]
+    assert "5:17" not in week13["days"][3]["run"]["pace"]
+
+    week14 = build_training_week(conn, date(2027, 3, 9))
+    assert week14["days"][6]["run"]["pace"] is None  # the half: race effort
+    assert "race pace" in week14["target_pace"]["use"]
+
+
+def test_first_circuit_of_the_week_is_key_and_upper_is_optional():
+    conn = _make_conn()
+    days = build_training_week(conn, date(2026, 12, 9))["days"]
+    assert days[1]["gym"].endswith("key session")
+    assert days[4]["gym"].endswith("optional")
+    assert days[0]["gym"].endswith("optional") and days[2]["gym"].endswith("optional")
+    lighter = build_training_week(conn, date(2027, 1, 20))["days"]
+    assert lighter[1]["gym"].endswith("key session")
