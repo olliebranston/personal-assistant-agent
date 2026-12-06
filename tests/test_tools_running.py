@@ -195,7 +195,16 @@ def test_plan_is_20_consecutive_weeks_ending_race_week():
 def test_outside_the_plan_is_not_in_plan():
     conn = _make_conn()
     assert build_training_week(conn, date(2026, 12, 6))["in_plan"] is False
-    assert build_training_week(conn, date(2027, 4, 26))["in_plan"] is False
+    after = build_training_week(conn, date(2027, 4, 26))
+    assert after["in_plan"] is False
+    assert "first_week" not in after
+
+
+def test_before_the_plan_starts_week_1_is_included():
+    conn = _make_conn()
+    result = build_training_week(conn, date(2026, 12, 6))
+    assert result["first_week"]["week"] == 1
+    assert result["first_week"]["days"][1]["run"]["session"] == "5km easy"
 
 
 def test_week_7_has_a_saturday_time_trial_and_no_bike_ride():

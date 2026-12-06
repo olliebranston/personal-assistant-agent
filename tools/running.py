@@ -280,12 +280,17 @@ def build_training_week(conn: sqlite3.Connection, day: date) -> dict:
     """The plan week containing day, merged with what's been logged so far."""
     week = plan_week_for(day)
     if week is None:
-        return {
+        result = {
             "in_plan": False,
             "date": day.isoformat(),
             "plan_starts": _PLAN_START.isoformat(),
             "race_date": RACE_DATE.isoformat(),
         }
+        # Before the start, hand back week 1 itself — otherwise "what's my
+        # training this week?" the day before only gets a start date (Dec 2026).
+        if day < _PLAN_START:
+            result["first_week"] = build_training_week(conn, _PLAN_START)
+        return result
 
     start = week["start"]
     end = start + timedelta(days=6)
@@ -563,7 +568,9 @@ TOOL_SCHEMAS: list[dict] = [
                 "recommendation (already adjusted for a missed long run), target pace (TP), "
                 "pace guidance and the training rules. Use this for 'what's today', 'what's "
                 "my training this week', 'I missed my long run', or before suggesting any "
-                "run or circuit. Session text says 'TP' — read the pace from target_pace."
+                "run or circuit. Session text says 'TP' — read the pace from target_pace. "
+                "Before the plan starts, in_plan is false and first_week holds week 1 — "
+                "present that week's sessions."
             ),
             "parameters": {
                 "type": "object",
