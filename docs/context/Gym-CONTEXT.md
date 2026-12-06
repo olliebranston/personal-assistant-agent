@@ -2,51 +2,62 @@
 
 ## Goals
 
+**Until 25 April 2027 the London Marathon comes first** (bronze sub-3:50 /
+silver sub-3:45 / gold sub-3:30). The gym supports it: upper-body PBs are
+welcome if they come, but nothing in the gym should compromise the running.
+
 | Goal | Current | Target |
 |------|---------|--------|
-| 5k run time | 24:30 PB | Sub-20:00, by end of 2026 |
-| Marathon time | 3:50 PB | 3:20, London Marathon April 2027 |
-| Bench press | ~60–70kg | 100kg |
-| Back squat | ~80–100kg | 150kg |
-| Physique | Current weight of 105kg and 197 cm | Build muscle + lose fat (body recomp).Building muscle the priority |
+| Marathon time | 3:50 PB (2023) | Sub-3:50 / 3:45 / 3:30, London Marathon 25 Apr 2027 |
+| Bench press | ~60–70kg | 100kg — keep pushing if it comes |
+| Back squat | ~80–100kg | 150kg — parked until after April (no leg weights in the marathon block) |
+| Physique | 105kg, 197cm | Lean, strong core and torso over bulk during the marathon block |
 
-See `docs/context/Running-CONTEXT.md` for the full running plan — 2026
-philosophy, weekly structure, training paces, and injury-prevention
-progression. This file covers the gym side only.
+See `docs/context/Running-CONTEXT.md` for the full 20-week plan, paces,
+rules and the circuit progression. This file covers the gym side.
 
 
 ---
 
 ## Weekly Structure
 
-Roughly 3 full gym sessions per week. On higher-activity weeks, up to 2 additional short sessions (<30 mins) — flexible, whatever fits that week.
+Marathon block (Dec 2026 – Apr 2027). Gym is mornings, Mon–Fri, roughly 4
+days; runs are mostly evenings (often running home via Regent's Park).
 
-**Typical week:**
-- 3 × PPL sessions (45–60 mins each) — the 3rd slot alternates between a
-  legs day and a run (see "Training Split" below and Running-CONTEXT.md)
-- 5 × cycle to work, Mon–Fri (moderate cardio, not tracked)
-- 2 × dedicated runs, Sat + Sun (see Running-CONTEXT.md)
-- 2–4 × competitive sport per month (golf, padel, tennis, football — treat as active recovery / conditioning, not training)
+| Day | AM | PM |
+|---|---|---|
+| Mon | Upper A (push) + core | Easy run (from week 5) |
+| Tue | Circuit | Tue run |
+| Wed | Upper B (pull) + core | – |
+| Thu | Rest / mobility | Zone 2 run |
+| Fri | Circuit | – |
+| Sat | Easy 45–75min bike ride, or time trial (weeks 7, 11) | – |
+| Sun | Long run | – |
 
-No injuries. Ollie is cautious about knee and lower-back strain as running
-volume increases — see the injury-prevention progression in
-Running-CONTEXT.md before suggesting loaded plyometric work.
+- At most 2 upper sessions and 2 circuits a week; the circuit count varies
+  by week (0 in race week) — see the progression table in
+  Running-CONTEXT.md. No Saturday circuit.
+- Commute is walking (~30 min) — untracked, like competitive sport (golf,
+  padel, tennis, football), which counts as active recovery, not training.
+
+No injuries. Ollie is cautious about injury as running volume builds —
+the circuit progression starts with no jumps and builds up deliberately.
 
 ---
 
-## Training Split — PPL (3-Day)
+## Training Split — Marathon Block
 
-Running Push / Pull / Legs across 3 sessions. Each session 45–60 mins.
+Push and pull stay (with a core finisher each); leg weights are replaced by
+the stability circuit (high-step rotations, walkout push-ups, jump squats,
+mountain climber push-ups, reverse lunges — 45s on / 15s off, rounds per
+week from the plan, calf-raise + step-up add-ons). The legs plan below is
+kept for reference and history but isn't in the weekly rotation.
 
-The 3rd ("legs") slot now alternates between an actual legs day and a run
-— either a cardio run or a run-strength/prehab session — rather than
-always being legs, per Ollie's goal of cutting leg-day frequency to make
-room for running. This is enforced by `tools/gym.py:_next_leg_slot_type`,
-not left to the LLM to infer: `get_next_session_type`/`get_session_plan`
-already return whichever of "legs"/"run" is due. See Running-CONTEXT.md for
-what a "run" 3rd-slot session should actually contain.
-
-On a 5-day week, the two short sessions are unstructured — options listed below.
+Robin picks the session from weekly quotas, not a rolling PPL cycle:
+`tools/gym.py:_due_session` takes today's default from the week above, and
+if that category's quota is met offers the other one, or "rest". A missed
+Monday push shows up on Wednesday. Push vs pull alternates from the last
+upper session logged.
 
 ### Exercise Ordering Rule
 
@@ -64,11 +75,12 @@ in `tools/gym.py:_SESSION_PLANS`, not left to the LLM to infer per session):
    dumbbell exercises back to back); when equipment doesn't group cleanly,
    order by muscle group, generally mirroring the muscle sequence the
    compounds already worked (e.g. push: chest → shoulders → triceps).
+4. **Core finisher last** (marathon block).
 
 ### Push — Chest, Shoulders, Triceps
 
-**Standard session (Ollie, Oct 2026), exactly as
-`tools/gym.py:_SESSION_PLANS["push"]` returns it via `get_session_plan`.**
+**Standard session (Ollie, Oct 2026; core finisher added Dec 2026), exactly
+as `tools/gym.py:_SESSION_PLANS["push"]` returns it via `get_session_plan`.**
 Targets come from logged history (progression); the sets×reps shown are
 only the fallback for an exercise with no history yet. Swapping exercises
 in or out on the day is fine — this is the default, not a constraint.
@@ -77,7 +89,8 @@ in or out on the day is fine — this is the default, not a constraint.
 3. Pec fly — 3×8
 4. Machine raises (machine lateral raises) — 3×8
 5. Overhead tricep extensions (also logged as "overhead rope extensions") — 3×8
-6. Rope pulldowns — 3×8
+6. Pallof press — 3×10 each side (core finisher — or dead bugs / plank
+   variations). Rope pulldowns were traded out for it; still a swap option.
 
 Logged-name variants are matched by `_EXERCISE_ALIAS_GROUPS` in
 `tools/gym.py`, so history logged under any of them reaches the plan.
@@ -95,15 +108,16 @@ Logged-name variants are matched by `_EXERCISE_ALIAS_GROUPS` in
 
 ### Pull — Back, Biceps, Rear Delts
 
-**Standard session (Ollie, Oct 2026), exactly as
-`tools/gym.py:_SESSION_PLANS["pull"]` returns it** (same rules as push:
+**Standard session (Ollie, Oct 2026; core finisher added Dec 2026), exactly
+as `tools/gym.py:_SESSION_PLANS["pull"]` returns it** (same rules as push:
 history drives targets, 3×8 is only the no-history fallback, swaps fine):
 1. Pull-ups — 4×5–8
 2. Bent over DB rows (also logged as "DB bent over rows", "bent over rows") — 3×8
 3. Delt fly — 3×8
 4. Face pulls — 3×8
 5. Incline DB bicep curls (also logged as "incline DB curls") — 3×8
-6. Rope pull-ups — 3×8
+6. Dead bugs — 3×10 each side (core finisher — or Pallof press / plank
+   variations). Rope pull-ups were traded out for it; still a swap option.
 
 **Wider options to swap in on the day:**
 
@@ -139,6 +153,9 @@ history drives targets, 3×8 is only the no-history fallback, swaps fine):
 
 ### Legs — Quads, Hamstrings, Glutes, Calves
 
+*Parked for the marathon block — not in the weekly rotation until after
+25 April 2027. Kept as reference and so leg history stays readable.*
+
 **Primary compounds:**
 - Squats (Smith machine) — 5×8 (working weight: ~80–100kg, target: 150kg)
 - Bulgarian split squats — 4×10 *(do these early — they're brutal)*
@@ -165,31 +182,18 @@ history drives targets, 3×8 is only the no-history fallback, swaps fine):
 No fixed prescription. Pick based on what was missed or what needs work:
 
 - **Missed a muscle group?** Run a focused blast: 5–6 exercises, one area, minimal rest.
-- **Cardio focus?** 20–25 min run (directly relevant to 5k goal — see below).
+- **Cardio focus?** Not during the marathon block — runs come from the plan (`get_training_week`).
 - **Full-body circuit?** Compound-only: bench / rows / squats / press, 3×8 each, move fast.
 - **Weak point work?** Whatever's lagging — arms, rear delts, calves tend to get dropped from full sessions.
 
 ---
 
-## Running — 5k & Marathon Progress
+## Running
 
-**Current 5k PB:** 24:30 (~4:54/km)
-**5k target:** sub-20:00 (4:00/km), by end of 2026
-**Marathon PB:** 3:50
-**Marathon target:** 3:20, London Marathon April 2027
-
-2026 is a base/VO2max/resilience-building year — no marathon-specific
-periodization until Ollie provides that plan around January 2027. Full
-detail (weekly structure, training paces, injury-prevention progression)
-lives in `docs/context/Running-CONTEXT.md`; this section is a pointer, not
-a duplicate.
-
-Cycling to work gives a cardio base but doesn't directly train running
-economy. Running sessions are now structured, not occasional: 2 dedicated
-weekend runs (Sat long/easy, Sun tempo/interval) plus the PPL leg-slot
-alternation described above.
-
-Competitive sports count as active recovery, not running training. Don't conflate them.
+Everything running — the 20-week London Marathon plan, paces, rules,
+half-marathon target table and circuit progression — lives in
+`docs/context/Running-CONTEXT.md` and `tools/running.py`. The 5k sub-20
+goal was dropped in Dec 2026; the marathon takes priority.
 
 ---
 
@@ -197,7 +201,7 @@ Competitive sports count as active recovery, not running training. Don't conflat
 
 **Volume:**
 - 10 sets/week per muscle = maximum growth signal
-- 1–4 sets returns ~64% of the benefit — on a 3-day split you're in this range, which is fine
+- 1–4 sets returns ~64% of the benefit — with 2 upper sessions a week you're in this range, which is fine for the marathon block
 - If growth is a priority, running PPL twice (6 days) unlocks full volume — not realistic right now
 
 **Rep ranges:**
@@ -274,4 +278,4 @@ Ab crunches, sit-ups, plank, crunches
 
 ---
 
-*Last updated: September 2026*
+*Last updated: December 2026*

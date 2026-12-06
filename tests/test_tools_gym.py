@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
+import tools.gym as gym_tools
 from storage.models import (
     EXERCISE_SET_DDL,
     GYM_SESSION_DDL,
@@ -17,6 +19,7 @@ from storage.models import (
     insert_set,
 )
 from tools.gym import (
+    _due_session,
     correct_exercise_log,
     delete_exercise_log,
     get_exercise_history,
@@ -379,51 +382,100 @@ async def test_get_exercise_progression_does_not_cross_match_unrelated_exercises
 # ── get_next_session_type ────────────────────────────────────────────────────
 
 
-@pytest.mark.asyncio
-async def test_get_next_session_type_returns_run_with_no_leg_slot_history():
-    # With no legs/run history yet, the leg-slot alternator leads with "run"
-    # (prehab/running first, not a heavy leg day) — not "legs".
+# Marathon block (Dec 2026 - Apr 2027): weekly quotas, not a rolling cycle.
+# Week 1 runs Mon 7 - Sun 13 Dec 2026; week 7 is the lighter week of 18 Jan
+# (1 circuit, Tuesday); week 20 is race week (no circuits).
+
+
+def test_due_session_week_1_monday_is_push():
     conn = _make_conn()
-    insert_session(conn, GymSession(date=date.today().isoformat(), session_type="pull"))
+    due = _due_session(conn, date(2026, 12, 7))
+    assert due["session_type"] == "push"
+    assert due["cycle_position"] == "upper 1/2 this week"
+
+
+def test_due_session_missed_monday_push_moves_to_wednesday():
+    conn = _make_conn()
+    insert_session(conn, GymSession(date="2026-12-03", session_type="pull"))  # last week
+    assert _due_session(conn, date(2026, 12, 9))["session_type"] == "push"
+
+    insert_session(conn, GymSession(date="2026-12-09", session_type="push"))
+    # Once Wednesday's push is in, the next upper is pull.
+    assert _due_session(conn, date(2026, 12, 9))["session_type"] == "pull"
+
+
+def test_due_session_tuesday_is_circuit_with_this_weeks_rounds():
+    conn = _make_conn()
+    due = _due_session(conn, date(2026, 12, 8))
+    assert due["session_type"] == "circuit"
+    assert due["cycle_position"] == "circuit 1/2 this week"
+    assert due["circuit"]["rounds"] == 2
+
+
+def test_due_session_is_rest_once_quotas_are_met():
+    conn = _make_conn()
+    for day, session_type in [("2026-12-07", "push"), ("2026-12-08", "circuit"),
+                              ("2026-12-09", "pull"), ("2026-12-10", "circuit")]:
+        insert_session(conn, GymSession(date=day, session_type=session_type))
+    assert _due_session(conn, date(2026, 12, 11))["session_type"] == "rest"
+
+
+def test_due_session_lighter_week_has_tuesday_circuit_but_not_friday():
+    conn = _make_conn()
+    assert _due_session(conn, date(2027, 1, 19))["session_type"] == "circuit"
+    friday = _due_session(conn, date(2027, 1, 22))
+    assert friday["session_type"] != "circuit"
+
+
+def test_due_session_never_returns_circuit_in_race_week():
+    conn = _make_conn()
+    for day in range(19, 26):
+        assert _due_session(conn, date(2027, 4, day))["session_type"] != "circuit"
+
+
+def test_due_session_offers_make_up_on_rest_days_but_not_sunday():
+    conn = _make_conn()
+    thursday = _due_session(conn, date(2026, 12, 10))
+    assert thursday["session_type"] == "rest"
+    assert thursday["make_up"] == "push"
+    sunday = _due_session(conn, date(2026, 12, 13))
+    assert sunday["session_type"] == "rest"
+    assert sunday["make_up"] is None
+
+
+def test_due_session_outside_plan_alternates_push_and_pull():
+    conn = _make_conn()
+    insert_session(conn, GymSession(date="2026-12-01", session_type="push"))
+    due = _due_session(conn, date(2026, 12, 6))
+    assert due["session_type"] == "pull"
+
+
+class _ThursdayInWeek1(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        instant = datetime(2026, 12, 10, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+        return instant.astimezone(tz) if tz is not None else instant
+
+
+@pytest.mark.asyncio
+async def test_log_without_type_on_a_rest_day_never_creates_a_rest_session(monkeypatch):
+    monkeypatch.setattr(gym_tools, "datetime", _ThursdayInWeek1)
+    conn = _make_conn()
+
+    result = await log_exercises(conn, exercises=[{"exercise_name": "dips", "sets": 4, "reps": 10}])
+
+    assert result["session_type"] == "push"
+
+
+@pytest.mark.asyncio
+async def test_get_next_session_type_uses_london_date(monkeypatch):
+    monkeypatch.setattr(gym_tools, "datetime", _ThursdayInWeek1)
+    conn = _make_conn()
 
     result = await get_next_session_type(conn)
 
-    assert result == {"session_type": "run", "cycle_position": "3/3"}
-
-
-@pytest.mark.asyncio
-async def test_get_next_session_type_defaults_to_push_with_no_history():
-    conn = _make_conn()
-
-    result = await get_next_session_type(conn)
-
-    assert result == {"session_type": "push", "cycle_position": "1/3"}
-
-
-@pytest.mark.asyncio
-async def test_get_next_session_type_alternates_legs_to_run():
-    # push -> pull -> legs -> push -> pull -> next leg-slot should be "run",
-    # alternating away from the "legs" that was last logged at that slot.
-    conn = _make_conn()
-    for session_type in ["push", "pull", "legs", "push", "pull"]:
-        insert_session(conn, GymSession(date=date.today().isoformat(), session_type=session_type))
-
-    result = await get_next_session_type(conn)
-
-    assert result == {"session_type": "run", "cycle_position": "3/3"}
-
-
-@pytest.mark.asyncio
-async def test_get_next_session_type_alternates_run_to_legs():
-    # push -> pull -> run -> push -> pull -> next leg-slot should be "legs",
-    # alternating away from the "run" that was last logged at that slot.
-    conn = _make_conn()
-    for session_type in ["push", "pull", "run", "push", "pull"]:
-        insert_session(conn, GymSession(date=date.today().isoformat(), session_type=session_type))
-
-    result = await get_next_session_type(conn)
-
-    assert result == {"session_type": "legs", "cycle_position": "3/3"}
+    assert result["session_type"] == "rest"
+    assert result["make_up"] == "push"
 
 
 # ── get_session_plan ──────────────────────────────────────────────────────────
@@ -498,7 +550,7 @@ async def test_get_session_plan_orders_compounds_before_isolation():
     push = await get_session_plan(conn, session_type="push")
     push_order = [ex["exercise"] for ex in push["exercises"]]
     # Compounds (dips, DB bench press) all precede isolation.
-    for isolation in ("pec fly", "machine raises", "overhead tricep extensions", "rope pulldowns"):
+    for isolation in ("pec fly", "machine raises", "overhead tricep extensions"):
         assert push_order.index("DB bench press") < push_order.index(isolation)
 
     legs = await get_session_plan(conn, session_type="legs")
@@ -510,16 +562,76 @@ async def test_get_session_plan_orders_compounds_before_isolation():
 
 
 @pytest.mark.asyncio
-async def test_get_session_plan_short_and_run_types_are_not_weight_merged():
+async def test_get_session_plan_short_type_is_not_weight_merged():
     conn = _make_conn()
 
-    result = await get_session_plan(conn, session_type="run")
+    result = await get_session_plan(conn, session_type="short")
 
-    assert result["session_type"] == "run"
+    assert result["session_type"] == "short"
     for ex in result["exercises"]:
         assert "basis" not in ex
         assert "target_sets" in ex
         assert "target_reps" in ex
+
+
+@pytest.mark.asyncio
+async def test_get_session_plan_run_is_retired_in_favour_of_get_training_week():
+    conn = _make_conn()
+
+    result = await get_session_plan(conn, session_type="run")
+
+    assert "error" in result
+
+
+class _Clock(datetime):
+    instant = datetime(2026, 12, 8, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.instant.astimezone(tz) if tz is not None else cls.instant
+
+
+@pytest.mark.asyncio
+async def test_circuit_plan_uses_this_weeks_rounds_and_keeps_add_ons(monkeypatch):
+    monkeypatch.setattr(gym_tools, "datetime", _Clock)
+    _Clock.instant = datetime(2026, 12, 8, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+    conn = _make_conn()
+
+    result = await get_session_plan(conn, session_type="circuit")
+
+    names = [ex["exercise"] for ex in result["exercises"]]
+    assert names[:5] == ["high-step rotations", "walkout push-ups", "jump squats",
+                         "mountain climber push-ups", "reverse lunges"]
+    assert "calf raises" in names and "step-ups" in names
+    assert result["rounds"] == 2
+    assert result["exercises"][0]["target_sets"] == 2
+    assert "No jumps" in result["notes"]
+    assert all("addon" not in ex for ex in result["exercises"])
+
+
+@pytest.mark.asyncio
+async def test_circuit_plan_drops_add_ons_in_the_taper(monkeypatch):
+    monkeypatch.setattr(gym_tools, "datetime", _Clock)
+    _Clock.instant = datetime(2027, 4, 6, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+    conn = _make_conn()
+
+    result = await get_session_plan(conn, session_type="circuit")
+
+    names = [ex["exercise"] for ex in result["exercises"]]
+    assert "calf raises" not in names and "step-ups" not in names
+    assert result["rounds"] == 2
+
+
+@pytest.mark.asyncio
+async def test_circuit_plan_is_empty_in_race_week(monkeypatch):
+    monkeypatch.setattr(gym_tools, "datetime", _Clock)
+    _Clock.instant = datetime(2027, 4, 20, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+    conn = _make_conn()
+
+    result = await get_session_plan(conn, session_type="circuit")
+
+    assert result["exercises"] == []
+    assert "Race week" in result["notes"]
 
 
 # ── get_weekly_gym_summary ──────────────────────────────────────────────────
@@ -546,7 +658,9 @@ async def test_get_weekly_gym_summary_counts_sessions_this_week():
 
 
 @pytest.mark.asyncio
-async def test_push_and_pull_plans_are_the_oct_2026_routine():
+async def test_push_and_pull_plans_are_the_marathon_block_routine():
+    # Oct 2026 routine with one isolation exercise each traded for a core
+    # finisher (Ollie, Dec 2026 — lean, strong torso over bulk).
     conn = _make_conn()
 
     push = await get_session_plan(conn, session_type="push")
@@ -554,11 +668,11 @@ async def test_push_and_pull_plans_are_the_oct_2026_routine():
 
     assert [ex["exercise"] for ex in push["exercises"]] == [
         "dips", "DB bench press", "pec fly", "machine raises",
-        "overhead tricep extensions", "rope pulldowns",
+        "overhead tricep extensions", "Pallof press",
     ]
     assert [ex["exercise"] for ex in pull["exercises"]] == [
         "pull-ups", "bent over DB rows", "delt fly", "face pulls",
-        "incline DB bicep curls", "rope pull-ups",
+        "incline DB bicep curls", "dead bugs",
     ]
 
 
@@ -585,9 +699,8 @@ async def test_plan_finds_history_logged_under_variant_names():
 
     for plan, name, kg in [
         (push, "DB bench press", 30.0), (push, "machine raises", 40.0),
-        (push, "overhead tricep extensions", 25.0), (push, "rope pulldowns", 30.0),
+        (push, "overhead tricep extensions", 25.0),
         (pull, "bent over DB rows", 26.0), (pull, "incline DB bicep curls", 12.0),
-        (pull, "rope pull-ups", 45.0),
     ]:
         assert plan[name]["basis"] == "progression", name
         assert plan[name]["weight_kg"] == kg, name

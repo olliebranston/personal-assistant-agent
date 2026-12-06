@@ -10,7 +10,7 @@ import difflib
 import logging
 import re
 import sqlite3
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import config
 from storage.models import (
@@ -20,18 +20,24 @@ from storage.models import (
     get_distinct_exercise_names,
     get_last_sets_for_exercise,
     get_recent_sessions,
+    get_sessions_between,
     get_set_by_id,
     get_sets_for_date,
     insert_session,
     insert_set,
     update_exercise_set,
 )
+from tools.running import GYM_WEEK, UPPER_SESSIONS_PER_WEEK, circuit_days, plan_week_for
 
 _TZ = config.TZ
 
 logger = logging.getLogger(__name__)
 
-_PPL_CYCLE = ["push", "pull", "legs"]
+# Session types whose plans are weight-tracked through get_exercise_progression.
+# "legs" is out of the weekly rotation for the marathon block (Dec 2026 -
+# Apr 2027) but kept so its history stays readable.
+_PROGRESSION_TYPES = ("push", "pull", "legs")
+_UPPER_TYPES = ("push", "pull")
 
 # Progressive-overload cycle: sets x reps advance through these four steps in
 # order, at a fixed weight, before the weight increases and the cycle resets.
@@ -188,13 +194,16 @@ _SESSION_PLANS: dict[str, list[dict]] = {
     # them. 3x8 (the bottom of _PROGRESSION_CYCLE) is only the fallback for
     # an exercise with no history — get_session_plan uses logged history
     # wherever it exists. Swaps on the day are fine; this is the default.
+    # Marathon block (Dec 2026): one isolation exercise each traded for a
+    # core finisher — a lean, strong torso over bulk.
     "push": [
         {"exercise": "dips", "target_sets": 4, "target_reps": "10", "notes": None},
         {"exercise": "DB bench press", "target_sets": 3, "target_reps": "8", "notes": None},
         {"exercise": "pec fly", "target_sets": 3, "target_reps": "8", "notes": None},
         {"exercise": "machine raises", "target_sets": 3, "target_reps": "8", "notes": None},
         {"exercise": "overhead tricep extensions", "target_sets": 3, "target_reps": "8", "notes": None},
-        {"exercise": "rope pulldowns", "target_sets": 3, "target_reps": "8", "notes": None},
+        {"exercise": "Pallof press", "target_sets": 3, "target_reps": "10 each side",
+         "notes": "core finisher — or dead bugs / plank variations"},
     ],
     "pull": [
         {"exercise": "pull-ups", "target_sets": 4, "target_reps": "5-8", "notes": None},
@@ -202,7 +211,22 @@ _SESSION_PLANS: dict[str, list[dict]] = {
         {"exercise": "delt fly", "target_sets": 3, "target_reps": "8", "notes": None},
         {"exercise": "face pulls", "target_sets": 3, "target_reps": "8", "notes": None},
         {"exercise": "incline DB bicep curls", "target_sets": 3, "target_reps": "8", "notes": None},
-        {"exercise": "rope pull-ups", "target_sets": 3, "target_reps": "8", "notes": None},
+        {"exercise": "dead bugs", "target_sets": 3, "target_reps": "10 each side",
+         "notes": "core finisher — or Pallof press / plank variations"},
+    ],
+    # Stability / impact-prep circuit for the marathon block. target_sets is
+    # rounds — get_session_plan swaps in this week's rounds and notes from the
+    # plan (tools/running.py) and drops the add-ons in the taper.
+    "circuit": [
+        {"exercise": "high-step rotations", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
+        {"exercise": "walkout push-ups", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
+        {"exercise": "jump squats", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
+        {"exercise": "mountain climber push-ups", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
+        {"exercise": "reverse lunges", "target_sets": 5, "target_reps": "45s on / 15s off", "notes": None},
+        {"exercise": "calf raises", "target_sets": 3, "target_reps": "15", "notes": "add-on after the circuit",
+         "addon": True},
+        {"exercise": "step-ups", "target_sets": 3, "target_reps": "10 each leg",
+         "notes": "add-on after the circuit — or split squats", "addon": True},
     ],
     "legs": [
         {"exercise": "Bulgarian split squats", "target_sets": 4, "target_reps": "10", "notes": "do these first — brutal"},
@@ -218,53 +242,67 @@ _SESSION_PLANS: dict[str, list[dict]] = {
         {"exercise": "full-body circuit", "target_sets": 3, "target_reps": "8", "notes": "bench / rows / squats / press, move fast"},
         {"exercise": "weak point", "target_sets": 0, "target_reps": "varies", "notes": "arms, rear delts, calves tend to get dropped"},
     ],
-    "run": [
-        {"exercise": "easy run", "target_sets": 1, "target_reps": "30-45 min",
-         "notes": "~5:50-6:15/km, conversational — aerobic base"},
-        {"exercise": "long run", "target_sets": 1, "target_reps": "60-90 min",
-         "notes": "~5:45-6:15/km, easy effort — Saturday slot, builds toward marathon base"},
-        {"exercise": "tempo run", "target_sets": 1, "target_reps": "20 min @ ~5:10/km",
-         "notes": "5 min warmup jog + 5 min cooldown, comfortably hard"},
-        {"exercise": "interval run", "target_sets": 6, "target_reps": "800m @ ~4:35-4:40/km, 2 min rest",
-         "notes": "VO2max work — Sunday slot, directly targets the sub-20 5k gap"},
-        {"exercise": "run-strength", "target_sets": 3, "target_reps": "8-12",
-         "notes": ("prehab/injury-proofing for the leg-slot substitution: jump squats "
-                   "(start bodyweight, add load gradually), Nordic hamstring curls, "
-                   "single-leg RDLs, calf raises, planks/Pallof press for lower back — "
-                   "see Running-CONTEXT.md for progression order")},
-    ],
 }
 
-# Half of what used to always be a leg day is now a run (cardio or a
-# run-strength/prehab session) — the 3rd PPL slot alternates between the two
-# instead of always resolving to "legs", per Ollie's injury-caution request
-# to cut leg-day frequency (docs/context/Running-CONTEXT.md).
-_LEG_SLOT_TYPES = ("legs", "run")
+
+def _next_upper(conn: sqlite3.Connection) -> str:
+    """push or pull — whichever wasn't the last upper session logged."""
+    for session in get_recent_sessions(conn, limit=20):
+        if session["session_type"] in _UPPER_TYPES:
+            return "pull" if session["session_type"] == "push" else "push"
+    return "push"
 
 
-def _next_leg_slot_type(conn: sqlite3.Connection) -> str:
-    """Alternate the rotation's 3rd slot between legs and run, based on
-    whichever was logged most recently at that slot."""
-    for session in get_recent_sessions(conn, limit=10):
-        if session["session_type"] in _LEG_SLOT_TYPES:
-            return "legs" if session["session_type"] == "run" else "run"
-    return "run"  # no leg-slot history yet — lead with run/prehab, not a heavy leg day
+def _due_session(conn: sqlite3.Connection, today: date) -> dict:
+    """What gym session is due if Ollie trains today.
+
+    In the marathon block (tools/running.py:_MARATHON_PLAN) this works from
+    weekly quotas, not a rolling cycle — 2 upper sessions plus that week's
+    circuit count (0 in race week). Today's default comes from GYM_WEEK; if
+    that category's quota is already met it offers the other one, and
+    "rest" once nothing's left. Circuits only ever land on Tue/Fri or as a
+    make-up on an upper day — never next to the long run. On a rest/bike/
+    long-run day the answer is "rest", with make_up naming a missed upper
+    session (not on Sunday). Outside the plan: plain push/pull alternation.
+    """
+    week = plan_week_for(today)
+    if week is None:
+        return {"session_type": _next_upper(conn), "cycle_position": None, "make_up": None}
+
+    sessions = get_sessions_between(conn, week["start"].isoformat(), today.isoformat())
+    upper_done = sum(1 for s in sessions if s["session_type"] in _UPPER_TYPES)
+    circuits_done = sum(1 for s in sessions if s["session_type"] == "circuit")
+    upper_left = UPPER_SESSIONS_PER_WEEK - upper_done
+    circuits_left = week["circuits"]["count"] - circuits_done
+
+    weekday = today.weekday()
+    default = GYM_WEEK[weekday]
+    if default == "circuit" and weekday not in circuit_days(week):
+        default = None
+
+    if default == "circuit":
+        due = "circuit" if circuits_left > 0 else _next_upper(conn) if upper_left > 0 else "rest"
+    elif default == "upper":
+        due = _next_upper(conn) if upper_left > 0 else "circuit" if circuits_left > 0 else "rest"
+    else:
+        due = "rest"
+
+    result: dict = {"session_type": due, "cycle_position": None, "make_up": None}
+    if due == "circuit":
+        c = week["circuits"]
+        result["cycle_position"] = f"circuit {circuits_done + 1}/{c['count']} this week"
+        result["circuit"] = {"rounds": c["rounds"], "notes": c["notes"], "addons": week["addons"]}
+    elif due in _UPPER_TYPES:
+        result["cycle_position"] = f"upper {upper_done + 1}/{UPPER_SESSIONS_PER_WEEK} this week"
+    elif upper_left > 0 and weekday != 6:
+        result["make_up"] = _next_upper(conn)
+    return result
 
 
 def _next_session_type(conn: sqlite3.Connection) -> str:
-    """Return the next session type in the PPL cycle based on recent history.
-
-    Ported from agents/gym.py:get_next_session_type. The 3rd slot ("legs")
-    is resolved through _next_leg_slot_type, which alternates it with "run".
-    """
-    for session in get_recent_sessions(conn, limit=10):
-        st = session["session_type"]
-        if st in _PPL_CYCLE or st == "run":
-            slot = "legs" if st == "run" else st
-            last_idx = _PPL_CYCLE.index(slot)
-            next_slot = _PPL_CYCLE[(last_idx + 1) % len(_PPL_CYCLE)]
-            return _next_leg_slot_type(conn) if next_slot == "legs" else next_slot
-    return "push"
+    """The session type a log with no explicit type falls back to — never "rest"."""
+    due = _due_session(conn, datetime.now(tz=_TZ).date())["session_type"]
+    return _next_upper(conn) if due == "rest" else due
 
 
 def _todays_session_row(conn: sqlite3.Connection, today: str, session_type: str | None) -> sqlite3.Row | None:
@@ -643,16 +681,38 @@ async def get_exercise_progression(conn: sqlite3.Connection, exercise_name: str)
 
 
 async def get_next_session_type(conn: sqlite3.Connection) -> dict:
-    """Return the next session type due in the push/pull/legs rotation."""
+    """Return the gym session due today — see _due_session."""
     try:
-        session_type = _next_session_type(conn)
-        # "run" occupies the 3rd (legs) slot when the leg-slot alternation
-        # lands there — display it at that position rather than raising.
-        idx = _PPL_CYCLE.index("legs" if session_type == "run" else session_type)
-        return {"session_type": session_type, "cycle_position": f"{idx + 1}/{len(_PPL_CYCLE)}"}
+        return _due_session(conn, datetime.now(tz=_TZ).date())
     except Exception as exc:
         logger.warning("get_next_session_type failed: %s", exc)
         return {"error": str(exc)}
+
+
+def _circuit_plan(plan: list[dict], today: date) -> dict:
+    """The circuit with this week's rounds and notes; add-ons dropped in the taper."""
+    week = plan_week_for(today)
+    if week is None:
+        return {"session_type": "circuit", "exercises": [{k: v for k, v in ex.items() if k != "addon"} for ex in plan]}
+    c = week["circuits"]
+    if c["count"] == 0:
+        return {"session_type": "circuit", "exercises": [], "notes": c["notes"]}
+    exercises = []
+    for ex in plan:
+        if ex.get("addon") and not week["addons"]:
+            continue
+        item = {k: v for k, v in ex.items() if k != "addon"}
+        if not ex.get("addon"):
+            item["target_sets"] = c["rounds"]
+        exercises.append(item)
+    return {
+        "session_type": "circuit",
+        "week": week["week"],
+        "rounds": c["rounds"],
+        "notes": (f"{c['notes']}. Round 1 gentle warm-up; 30-60s rest between rounds; "
+                  "a few minutes' walk/jog afterwards"),
+        "exercises": exercises,
+    }
 
 
 async def get_session_plan(conn: sqlite3.Connection, session_type: str) -> dict:
@@ -661,15 +721,19 @@ async def get_session_plan(conn: sqlite3.Connection, session_type: str) -> dict:
     For push/pull/legs, each exercise's sets/reps/weight_kg come from
     get_exercise_progression (computed in-process, not a separate tool call)
     when the exercise has weighted history; otherwise they fall back to the
-    static target_sets/target_reps with weight_kg=null. short/run sessions
-    aren't weight-tracked and are returned as-is from the static plan.
+    static target_sets/target_reps with weight_kg=null. A circuit gets this
+    week's rounds from the marathon plan; short sessions aren't
+    weight-tracked and are returned as-is from the static plan.
     """
     try:
         plan = _SESSION_PLANS.get(session_type)
         if plan is None:
             return {"error": f"unknown session_type: {session_type}"}
 
-        if session_type not in _PPL_CYCLE:
+        if session_type == "circuit":
+            return _circuit_plan(plan, datetime.now(tz=_TZ).date())
+
+        if session_type not in _PROGRESSION_TYPES:
             return {"session_type": session_type, "exercises": plan}
 
         exercises = []
@@ -788,15 +852,18 @@ TOOL_SCHEMAS: list[dict] = [
                     },
                     "session_type": {
                         "type": ["string", "null"],
-                        "enum": ["push", "pull", "legs", "short", "run", None],
+                        "enum": ["push", "pull", "circuit", "legs", "short", "run", None],
                         "description": (
                             "Set this whenever the type is clear — infer it from the exercises "
                             "(dips/presses/flyes/raises/tricep work -> push; rows/pull-ups/curls/"
-                            "face pulls/delt fly -> pull; squats/RDLs/lunges/leg press -> legs). "
-                            "It decides which of today's sessions these join: 'run' (run-strength/"
-                            "prehab work) joins today's run session; push/pull/legs/short join "
-                            "today's gym session — a run and gym work on the same day stay "
-                            "separate sessions, different gym types on one day merge."
+                            "face pulls/delt fly -> pull; the stability circuit and its calf-raise/"
+                            "step-up add-ons -> circuit; squats/RDLs/leg press -> legs). Log a "
+                            "circuit as ONE exercise named 'circuit' with sets = rounds completed, "
+                            "reps = 0 (it's timed) and details in notes; add-ons log as normal "
+                            "exercises. It decides which of today's sessions these join: 'run' "
+                            "joins today's run session; every gym type joins today's gym session "
+                            "— a run and gym work on the same day stay separate sessions, "
+                            "different gym types on one day merge."
                         ),
                     },
                     "allow_duplicates": {
@@ -891,7 +958,7 @@ TOOL_SCHEMAS: list[dict] = [
                 "properties": {
                     "session_type": {
                         "type": "string",
-                        "enum": ["push", "pull", "legs", "short", "run"],
+                        "enum": ["push", "pull", "circuit", "legs", "short", "run"],
                         "description": "Which session type to look up.",
                     },
                 },
@@ -955,11 +1022,13 @@ TOOL_SCHEMAS: list[dict] = [
         "function": {
             "name": "get_next_session_type",
             "description": (
-                "Get the next session type due in the push/pull/legs rotation, based on the "
-                "most recently logged PPL session. The 3rd slot alternates between 'legs' and "
-                "'run' (cardio run or run-strength/prehab) rather than always being legs — may "
-                "return 'run' instead of 'legs'. Use this when the user asks what session "
-                "they're due, or wants a suggestion without specifying push/pull/legs."
+                "Get the gym session due today in the marathon block: 'push', 'pull', "
+                "'circuit' or 'rest'. Works from this week's quotas (2 upper sessions + the "
+                "week's circuit count, 0 in race week) and the default week (Mon push, Tue "
+                "circuit, Wed pull, Fri circuit), so a missed session moves to the next "
+                "suitable day. On 'rest', make_up names a missed upper session Ollie could do "
+                "instead if he wants. A circuit result carries this week's rounds and notes. "
+                "Use this when the user asks what gym session they're due."
             ),
             "parameters": {"type": "object", "properties": {}},
         },
@@ -969,7 +1038,9 @@ TOOL_SCHEMAS: list[dict] = [
         "function": {
             "name": "get_session_plan",
             "description": (
-                "Get the exercise plan for a session type — push, pull, legs, short, or run. "
+                "Get the exercise plan for a session type — push, pull, circuit, legs, or short. "
+                "For runs use get_training_week instead. A circuit comes back with this week's "
+                "rounds and notes (45s on / 15s off per exercise). "
                 "For push/pull/legs, sets/reps/weight_kg per exercise are already computed from "
                 "logged history (same as get_exercise_progression would return) — present them "
                 "directly, don't call get_exercise_progression again for exercises already in "
@@ -986,7 +1057,7 @@ TOOL_SCHEMAS: list[dict] = [
                 "properties": {
                     "session_type": {
                         "type": "string",
-                        "enum": ["push", "pull", "legs", "short", "run"],
+                        "enum": ["push", "pull", "circuit", "legs", "short"],
                         "description": "Which session plan to return.",
                     },
                 },

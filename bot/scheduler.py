@@ -86,9 +86,14 @@ WORLD
 no fluff.]
 
 TRAINING
-[One line only: '{Session type} day — last trained {session type} \
-{N} days ago.' If no previous session: '{Session type} day — first \
-session of this type.']
+[If training.in_plan is true, three lines: 'Marathon plan week \
+{week}/{of_weeks}' (add ', lighter week' if lighter_week); 'Run: \
+{run.session}' — add '(TP {target_pace})' if the session mentions TP; \
+if long_run is present and its recommended_km differs from planned_km, \
+give recommended_km and the reason instead; if run is null, 'Run: none \
+today.'; then 'Gym: {training.gym}'. Otherwise one line only: \
+'{Session type} day — last trained {session type} {N} days ago.' If no \
+previous session: '{Session type} day — first session of this type.']
 
 NUTRITION
 [One line: 'Yesterday: {protein}g protein / {kcal} kcal'. If protein \
@@ -130,13 +135,29 @@ def _deterministic_briefing(data: dict) -> str:
         lines.append(f"• {h['title']}")
 
     gym = data.get("gym", {})
+    training = data.get("training", {})
     lines += ["", "TRAINING"]
-    nxt = (gym.get("next_session_type") or "push").title()
-    days = gym.get("days_since_last_session")
-    if days is None:
-        lines.append(f"{nxt} day — first session of this type.")
+    if training.get("in_plan"):
+        lighter = ", lighter week" if training.get("lighter_week") else ""
+        lines.append(f"Marathon plan week {training['week']}/{training['of_weeks']}{lighter}.")
+        run = training.get("run")
+        long_run = training.get("long_run")
+        if run and long_run and long_run["recommended_km"] != long_run["planned_km"]:
+            lines.append(f"Run: {long_run['recommended_km']:g}km long run instead of "
+                         f"{long_run['planned_km']:g}km — {long_run['reason']}.")
+        elif run:
+            tp = f" (TP {training['target_pace']})" if "TP" in run["session"] else ""
+            lines.append(f"Run: {run['session']}{tp}.")
+        else:
+            lines.append("Run: none today.")
+        lines.append(f"Gym: {training['gym']}.")
     else:
-        lines.append(f"{nxt} day — last trained {nxt.lower()} {days} days ago.")
+        nxt = (gym.get("next_session_type") or "push").title()
+        days = gym.get("days_since_last_session")
+        if days is None:
+            lines.append(f"{nxt} day — first session of this type.")
+        else:
+            lines.append(f"{nxt} day — last trained {nxt.lower()} {days} days ago.")
 
     nut = data.get("nutrition", {})
     lines += ["", "NUTRITION"]

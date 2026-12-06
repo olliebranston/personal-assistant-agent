@@ -18,7 +18,7 @@ GYM_SESSION_DDL = """
 CREATE TABLE IF NOT EXISTS gym_sessions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     date          TEXT    NOT NULL,   -- ISO format YYYY-MM-DD
-    session_type  TEXT    NOT NULL,   -- push | pull | legs | short | run
+    session_type  TEXT    NOT NULL,   -- push | pull | circuit | legs | short | run
     notes         TEXT    DEFAULT ''
 )
 """
@@ -40,7 +40,7 @@ RUN_LOG_DDL = """
 CREATE TABLE IF NOT EXISTS run_logs (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     date                 TEXT    NOT NULL,   -- ISO format YYYY-MM-DD
-    run_type             TEXT    NOT NULL,   -- easy | tempo | interval | long | race
+    run_type             TEXT    NOT NULL,   -- easy | tempo | interval | long | race | hills | marathon_pace
     distance_km          REAL,
     duration_min         REAL,
     avg_pace_sec_per_km  REAL,               -- derived when both distance & duration given
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS run_logs (
 @dataclass
 class GymSession:
     date: str           # YYYY-MM-DD
-    session_type: str   # push | pull | legs | short
+    session_type: str   # push | pull | circuit | legs | short | run
     notes: str = ""
     id: Optional[int] = field(default=None)
 
@@ -76,7 +76,7 @@ class ExerciseSet:
 @dataclass
 class RunLog:
     date: str           # YYYY-MM-DD
-    run_type: str        # easy | tempo | interval | long | race
+    run_type: str        # easy | tempo | interval | long | race | hills | marathon_pace
     distance_km: Optional[float] = None
     duration_min: Optional[float] = None
     avg_pace_sec_per_km: Optional[float] = None
@@ -273,6 +273,24 @@ def get_recent_runs(
             "SELECT * FROM run_logs ORDER BY date DESC, id DESC LIMIT ?",
             (limit,),
         ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_runs_between(conn: sqlite3.Connection, start: str, end: str) -> list[dict]:
+    """Every run logged from start to end (ISO dates, inclusive), oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM run_logs WHERE date BETWEEN ? AND ? ORDER BY date, id",
+        (start, end),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_sessions_between(conn: sqlite3.Connection, start: str, end: str) -> list[dict]:
+    """Every gym_sessions row (run rows included) from start to end inclusive, oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM gym_sessions WHERE date BETWEEN ? AND ? ORDER BY date, id",
+        (start, end),
+    ).fetchall()
     return [dict(r) for r in rows]
 
 

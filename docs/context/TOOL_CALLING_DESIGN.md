@@ -144,15 +144,24 @@ name-matching as `get_exercise_history`.
 
 #### `get_next_session_type() -> dict`
 
-**Returns:** `{"session_type": str, "cycle_position": str}` (e.g. `"2/3"`), from the PPL cycle against the most recent logged session.
+The gym session due today. In the marathon block (Dec 2026 – Apr 2027)
+it's worked out from weekly quotas, not a rolling PPL cycle: 2 upper
+sessions plus that week's circuit count from `tools/running.py:_MARATHON_PLAN`
+(0 in race week). Today's default comes from `GYM_WEEK` (Mon push, Tue
+circuit, Wed pull, Fri circuit); if that category's quota is met it offers
+the other, else `"rest"`. Push vs pull alternates from the last upper
+session logged. Outside the plan: plain push/pull alternation.
+**Returns:** `{"session_type": "push"|"pull"|"circuit"|"rest", "cycle_position": str|null (e.g. "circuit 1/2 this week"), "make_up": "push"|"pull"|null, "circuit"?: {"rounds": int, "notes": str, "addons": bool}}` — `make_up` names a missed upper session on a rest day (never Sunday).
 
 #### `get_session_plan(session_type: str) -> dict`
 
 For push/pull/legs, merges `get_exercise_progression` per exercise
 in-process (the model doesn't need to chain separate calls) — each item
 carries `basis: "progression"` (real weight computed) or `"static"` (no
-history yet, static target). short/run session types return the static
-plan as-is, no `basis` field.
+history yet, static target). `circuit` returns this week's rounds and
+notes from the marathon plan (add-ons dropped in the taper, empty in race
+week); `short` returns the static plan as-is, no `basis` field. The old
+`run` plan is retired — runs come from `get_training_week`.
 **Returns:** `{"session_type": str, "exercises": [{"exercise": str, "sets": int, "reps": int|str, "weight_kg": float|null, "notes": str|null, "basis": "progression"|"static"}]}`
 
 #### `get_weekly_gym_summary() -> dict`
@@ -336,21 +345,20 @@ and purpose:
 
 ### 2.8 Running tools (`tools/running.py`)
 
-Three tools added to support the 2026 running-focused base-building plan
-(`Running-CONTEXT.md`). Structured run data (distance/duration/pace) lives
-in a new `run_logs` table, separate from `exercise_sets` — `sets`/`reps`
-there are `INTEGER` and don't fit a run. Run-strength/prehab work (jump
-squats, Nordic curls, etc.) is still logged through `log_exercises` like
-any other gym exercise.
+Running tools plus the London Marathon 2027 plan (`Running-CONTEXT.md`;
+the plan data itself is `_MARATHON_PLAN` in `tools/running.py`). Structured
+run data (distance/duration/pace) lives in the `run_logs` table, separate
+from `exercise_sets` — `sets`/`reps` there are `INTEGER` and don't fit a
+run. Circuits and other gym work go through `log_exercises`.
 
 #### `log_run(run_type: str, distance_km: float | null = null, duration_min: float | null = null, perceived_effort: int | null = null, notes: str | null = null) -> dict`
 
-Logs a completed run (`run_type` one of easy/tempo/interval/long/race) to
-`run_logs`, computing `avg_pace_sec_per_km` when both distance and
-duration are given. Also finds-or-creates today's `gym_sessions` row with
-`session_type="run"` — never joining a gym session logged the same day
-(they stay separate, Oct 2026) — so a logged run fills the PPL leg-slot
-rotation the same way a logged legs session does.
+Logs a completed run (`run_type` one of easy/tempo/interval/long/race/
+hills/marathon_pace) to `run_logs`, computing `avg_pace_sec_per_km` when
+both distance and duration are given. Also finds-or-creates today's
+`gym_sessions` row with `session_type="run"` — never joining a gym session
+logged the same day (they stay separate, Oct 2026). Run rows count as a
+training day for calorie targets but don't use up a gym quota.
 
 #### `get_recent_runs(run_type: str | null = null, limit: int = 10) -> dict`
 
@@ -360,6 +368,19 @@ Recent logged runs, newest first, optionally filtered by `run_type`.
 
 This week's (Monday-based) logged runs — total distance, count per
 `run_type`. Mirrors `get_weekly_gym_summary`.
+
+#### `get_training_week(week_offset: int = 0) -> dict`
+
+The marathon-plan week containing today (Europe/London) plus
+`week_offset` weeks, merged with what's been logged. Outside the 20 weeks
+(7 Dec 2026 – 25 Apr 2027) returns `{"in_plan": false, "date", "plan_starts", "race_date"}`.
+**Returns (in plan):** `{"in_plan": true, "week": int, "of_weeks": 20, "week_start": str, "week_end": str, "lighter_week": bool, "race_date": str, "days": [{"date", "day", "run": {"km", "session"}|null, "gym": str, "logged_runs": [...], "logged_gym": [str]}], "planned_km": float|null, "logged_km": float, "circuits": {"prescribed", "rounds", "notes", "addon", "logged"}, "upper": {"prescribed": 2, "logged"}, "long_run": {"planned_km", "recommended_km", "reason"}, "target_pace": {"pace", "goal"}, "paces": {...}, "rules": [str]}`.
+`long_run.recommended_km` applies the missed-long-run rule: if the most
+recent build week's long run (lighter/race weeks never count; "done" = any
+run that week ≥90% of the planned km) wasn't logged, repeat the last
+completed one rather than jumping ahead — except from week 18 (5 Apr),
+when the taper always follows the plan. Session text says "TP"; the pace
+is in `target_pace` only, so resetting it after the half is one edit.
 
 ---
 

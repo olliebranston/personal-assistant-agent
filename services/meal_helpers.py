@@ -33,7 +33,7 @@ from storage.models import (
 )
 
 _TZ = config.TZ
-_WEIGHTS_SESSION_TYPES = ("push", "pull", "legs", "run")
+_WEIGHTS_SESSION_TYPES = ("push", "pull", "circuit", "legs", "run")
 
 
 def _today() -> date:
@@ -56,11 +56,11 @@ CALORIE_TARGETS = {
 
 
 def is_weights_day(conn, date_str: str) -> bool:
-    """True if a push/pull/legs/run session was logged on date_str.
+    """True if a push/pull/circuit/legs/run session was logged on date_str.
 
-    "run" is included alongside weights days because it now regularly
-    substitutes for a leg day in the PPL rotation (tools/gym.py's leg-slot
-    alternation) and is just as calorically demanding.
+    Runs and circuits count alongside weights days: in the marathon block
+    (tools/running.py) they're most of the training load and just as
+    calorically demanding.
     """
     for session in get_recent_sessions(conn, limit=5):
         if session["date"] == date_str and session["session_type"] in _WEIGHTS_SESSION_TYPES:

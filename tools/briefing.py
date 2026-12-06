@@ -17,6 +17,7 @@ from tools.calendar import get_today_calendar_summary
 from tools.gym import get_last_session, get_next_session_type
 from tools.meal import get_daily_macros
 from tools.news import get_news
+from tools.running import UPPER_LABELS, build_training_week, circuit_label, plan_week_for
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,20 @@ _DEFAULT_GYM = {
 }
 
 _DEFAULT_HORSES = {"rate_limited": False, "entries": {}}
+
+
+def _gym_today(due: dict, plan_label: str, week: dict) -> str:
+    """Today's gym line: the quota-aware session from get_next_session_type
+    (so a missed Monday push shows up on Wednesday), falling back to the
+    plan's label for the day on rest/bike/long-run days."""
+    session_type = due.get("session_type")
+    if session_type in UPPER_LABELS:
+        return UPPER_LABELS[session_type]
+    if session_type == "circuit":
+        return circuit_label(week)
+    if due.get("make_up"):
+        return f"{plan_label} (or make up the missed {due['make_up']} session)"
+    return plan_label
 
 
 async def get_morning_briefing_data(conn: sqlite3.Connection) -> dict:
@@ -91,8 +106,10 @@ async def get_morning_briefing_data(conn: sqlite3.Connection) -> dict:
 
     # ── Gym ───────────────────────────────────────────────────────────────────
     gym: dict = _DEFAULT_GYM.copy()
+    gym_due: dict = {}
     try:
         next_result = await get_next_session_type(conn)
+        gym_due = next_result
         next_type = next_result.get("session_type", "push")
         last_result = await get_last_session(conn, next_type)
         if last_result.get("found") and last_result.get("date"):
@@ -110,6 +127,25 @@ async def get_morning_briefing_data(conn: sqlite3.Connection) -> dict:
             }
     except Exception as exc:
         logger.warning("get_morning_briefing_data: gym failed: %s", exc)
+
+    # ── Marathon plan (today) ────────────────────────────────────────────────
+    training: dict = {"in_plan": False}
+    try:
+        week = build_training_week(conn, today)
+        if week["in_plan"]:
+            day = week["days"][today.weekday()]
+            training = {
+                "in_plan": True,
+                "week": week["week"],
+                "of_weeks": week["of_weeks"],
+                "lighter_week": week["lighter_week"],
+                "run": day["run"],
+                "long_run": week["long_run"] if today.weekday() == 6 else None,
+                "gym": _gym_today(gym_due, day["gym"], plan_week_for(today)),
+                "target_pace": week["target_pace"]["pace"],
+            }
+    except Exception as exc:
+        logger.warning("get_morning_briefing_data: training plan failed: %s", exc)
 
     # ── Nutrition (yesterday totals + today targets) ──────────────────────────
     nutrition: dict = _DEFAULT_NUTRITION.copy()
@@ -133,6 +169,7 @@ async def get_morning_briefing_data(conn: sqlite3.Connection) -> dict:
         "calendar_today": calendar_today,
         "world_headlines": world_headlines,
         "gym": gym,
+        "training": training,
         "nutrition": nutrition,
         "chelsea": chelsea,
         "horses": horses,
@@ -147,7 +184,8 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Fetch all morning briefing data in one call: today's calendar events, "
                 "world news headlines, Chelsea FC news, horse racing entries for Ollie's "
-                "horses, gym next session type and days since last session, and yesterday's "
+                "horses, gym next session type and days since last session, today's marathon-"
+                "plan run and gym session (training), and yesterday's "
                 "nutrition totals vs targets. Call this when Ollie asks for his briefing, "
                 "morning update, or daily summary."
             ),

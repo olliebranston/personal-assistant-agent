@@ -3,15 +3,31 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from storage.models import EXERCISE_SET_DDL, GYM_SESSION_DDL, RUN_LOG_DDL
+import tools.running as running_tools
+from storage.models import (
+    EXERCISE_SET_DDL,
+    GYM_SESSION_DDL,
+    RUN_LOG_DDL,
+    GymSession,
+    RunLog,
+    insert_run,
+    insert_session,
+)
 from tools.running import (
+    _MARATHON_PLAN,
+    RACE_DATE,
+    TOOL_SCHEMAS,
+    build_training_week,
     get_recent_runs_tool,
+    get_training_week,
     get_weekly_running_summary,
     log_run,
+    plan_week_for,
 )
 
 
@@ -145,3 +161,161 @@ async def test_get_weekly_running_summary_counts_this_week_only():
     assert result["run_count"] == 1
     assert result["total_distance_km"] == 5.0
     assert result["sessions_by_type"] == {"easy": 1}
+
+
+# ── London Marathon 2027 plan + get_training_week ────────────────────────────
+
+def _log_run_on(conn, day: date, km: float, run_type: str = "long") -> None:
+    insert_run(conn, RunLog(date=day.isoformat(), run_type=run_type, distance_km=km,
+                            duration_min=None, avg_pace_sec_per_km=None, perceived_effort=None, notes=""))
+
+
+def _sunday_of(week_no: int) -> date:
+    return date(2026, 12, 7) + timedelta(weeks=week_no - 1, days=6)
+
+
+def test_every_plan_row_total_matches_its_runs():
+    for week in _MARATHON_PLAN:
+        if week["total_km"] is None:
+            continue
+        run_km = sum(r["km"] for r in week["runs"].values() if r)
+        assert run_km == week["total_km"], f"week {week['week']}"
+
+
+def test_plan_is_20_consecutive_weeks_ending_race_week():
+    assert len(_MARATHON_PLAN) == 20
+    assert [w["week"] for w in _MARATHON_PLAN] == list(range(1, 21))
+    assert plan_week_for(date(2026, 12, 7))["week"] == 1
+    assert plan_week_for(date(2026, 12, 7))["start"].weekday() == 0
+    assert plan_week_for(RACE_DATE)["week"] == 20
+    assert RACE_DATE.weekday() == 6
+    assert plan_week_for(RACE_DATE)["runs"]["sun"]["race"] is True
+
+
+def test_outside_the_plan_is_not_in_plan():
+    conn = _make_conn()
+    assert build_training_week(conn, date(2026, 12, 6))["in_plan"] is False
+    assert build_training_week(conn, date(2027, 4, 26))["in_plan"] is False
+
+
+def test_week_7_has_a_saturday_time_trial_and_no_bike_ride():
+    conn = _make_conn()
+    week = build_training_week(conn, date(2027, 1, 20))
+    assert week["week"] == 7
+    saturday = week["days"][5]
+    assert "time trial" in saturday["run"]["session"]
+    assert "No bike ride" in saturday["gym"]
+
+
+def test_pre_january_weeks_have_no_monday_run():
+    conn = _make_conn()
+    for week_no in range(1, 5):
+        week = build_training_week(conn, _sunday_of(week_no))
+        assert week["days"][0]["run"] is None
+    assert build_training_week(conn, _sunday_of(5))["days"][0]["run"]["km"] == 4
+
+
+def test_race_week_has_no_circuits():
+    conn = _make_conn()
+    week = build_training_week(conn, date(2027, 4, 20))
+    assert week["week"] == 20
+    assert week["circuits"]["prescribed"] == 0
+    assert week["circuits"]["addon"] is None
+    assert not any(d["gym"].startswith("Circuit") for d in week["days"])
+
+
+def test_lighter_week_has_one_circuit_on_tuesday_only():
+    conn = _make_conn()
+    week = build_training_week(conn, date(2027, 1, 20))
+    assert week["days"][1]["gym"].startswith("Circuit")
+    assert not week["days"][4]["gym"].startswith("Circuit")
+
+
+def test_training_week_reports_logged_runs_and_sessions():
+    conn = _make_conn()
+    _log_run_on(conn, date(2026, 12, 8), 5.2, run_type="easy")
+    insert_session(conn, GymSession(date="2026-12-08", session_type="circuit"))
+    insert_session(conn, GymSession(date="2026-12-07", session_type="push"))
+
+    week = build_training_week(conn, date(2026, 12, 9))
+
+    assert week["logged_km"] == 5.2
+    assert week["days"][1]["logged_runs"][0]["distance_km"] == 5.2
+    assert week["days"][1]["logged_gym"] == ["circuit"]
+    assert week["circuits"]["logged"] == 1
+    assert week["upper"]["logged"] == 1
+    assert week["target_pace"]["pace"]
+
+
+def test_long_run_on_plan_when_last_build_week_completed():
+    conn = _make_conn()
+    _log_run_on(conn, _sunday_of(2), 8.0)
+    rec = build_training_week(conn, _sunday_of(3))["long_run"]
+    assert rec["recommended_km"] == 9
+    assert rec["reason"] == "on plan"
+
+
+def test_missed_long_run_repeats_last_completed_build_week_not_lighter_week():
+    conn = _make_conn()
+    _log_run_on(conn, _sunday_of(6), 14.0)   # completed
+    _log_run_on(conn, _sunday_of(7), 10.0)   # lighter week — never the reference
+    # week 8's 16km missed
+    rec = build_training_week(conn, _sunday_of(9))["long_run"]
+    assert rec["planned_km"] == 18
+    assert rec["recommended_km"] == 14
+    assert "week 8" in rec["reason"]
+
+
+def test_missed_long_run_before_4_april_is_repeated():
+    conn = _make_conn()
+    _log_run_on(conn, _sunday_of(15), 26.0)
+    # week 16's 22km missed
+    rec = build_training_week(conn, _sunday_of(17))["long_run"]
+    assert rec["recommended_km"] == 26
+    assert rec["planned_km"] == 32
+
+
+def test_missed_long_run_from_5_april_follows_the_plan():
+    conn = _make_conn()
+    _log_run_on(conn, _sunday_of(16), 22.0)
+    # week 17's 32km (Sun 4 Apr) missed — taper carries on regardless
+    rec = build_training_week(conn, date(2027, 4, 7))["long_run"]
+    assert rec["recommended_km"] == 18
+    assert "taper" in rec["reason"]
+
+
+def test_long_run_with_no_history_follows_the_plan():
+    conn = _make_conn()
+    rec = build_training_week(conn, _sunday_of(5))["long_run"]
+    assert rec["recommended_km"] == 12
+
+
+def test_a_short_sunday_run_does_not_count_as_the_long_run():
+    conn = _make_conn()
+    _log_run_on(conn, _sunday_of(8), 10.0)   # well short of 16
+    _log_run_on(conn, _sunday_of(6), 14.0)
+    rec = build_training_week(conn, _sunday_of(9))["long_run"]
+    assert rec["recommended_km"] == 14
+
+
+def test_log_run_schema_accepts_hills_and_marathon_pace():
+    log_run_schema = next(s for s in TOOL_SCHEMAS if s["function"]["name"] == "log_run")
+    enum = log_run_schema["function"]["parameters"]["properties"]["run_type"]["enum"]
+    assert "hills" in enum and "marathon_pace" in enum
+
+
+class _ClockInWeek3(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        instant = datetime(2026, 12, 23, 7, 0, tzinfo=ZoneInfo("Europe/London"))
+        return instant.astimezone(tz) if tz is not None else instant
+
+
+@pytest.mark.asyncio
+async def test_get_training_week_uses_london_date_and_offset(monkeypatch):
+    monkeypatch.setattr(running_tools, "datetime", _ClockInWeek3)
+    conn = _make_conn()
+
+    assert (await get_training_week(conn))["week"] == 3
+    assert (await get_training_week(conn, week_offset=1))["week"] == 4
+    assert (await get_training_week(conn, week_offset=-3))["in_plan"] is False

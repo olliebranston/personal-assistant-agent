@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,12 +15,14 @@ from storage.models import (
     FOOD_LOG_DDL,
     GYM_SESSION_DDL,
     MEAL_PLAN_DDL,
+    RUN_LOG_DDL,
     WEIGHT_LOG_DDL,
 )
 import tools.briefing as briefing_module
 import tools.calendar as calendar_tools
 import tools.news as news_tools
-from tools.briefing import get_morning_briefing_data
+from tools.briefing import _gym_today, get_morning_briefing_data
+from tools.running import plan_week_for
 
 
 def _make_conn() -> sqlite3.Connection:
@@ -242,3 +246,97 @@ async def test_source_failure_returns_safe_defaults(monkeypatch):
     assert result["gym"]["days_since_last_session"] is None
     assert result["nutrition"]["yesterday_protein_g"] == 0.0
     assert result["nutrition"]["is_training_day"] is False
+
+
+# ── Marathon plan in the briefing ────────────────────────────────────────────
+
+
+class _TuesdayWeek1(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        instant = datetime(2026, 12, 8, 6, 30, tzinfo=ZoneInfo("Europe/London"))
+        return instant.astimezone(tz) if tz is not None else instant
+
+
+@pytest.mark.asyncio
+async def test_briefing_includes_todays_plan_run_and_gym(monkeypatch):
+    conn = _make_conn()
+    conn.execute(RUN_LOG_DDL)
+    monkeypatch.setattr(briefing_module, "datetime", _TuesdayWeek1)
+    monkeypatch.setattr(calendar_tools, "get_calendar_events", _async_return({"error": "calendar_unavailable"}))
+    monkeypatch.setattr(briefing_module, "get_news", _async_return(
+        {"chelsea": [], "world": [], "horses": {"rate_limited": False, "entries": {}}, "today_calendar": []}
+    ))
+    monkeypatch.setattr(briefing_module, "get_next_session_type", _async_return(
+        {"session_type": "circuit", "cycle_position": "circuit 1/2 this week", "make_up": None}
+    ))
+    monkeypatch.setattr(briefing_module, "get_last_session", _async_return(
+        {"found": False, "date": None, "session_type": "circuit", "exercises": []}
+    ))
+
+    result = await get_morning_briefing_data(conn)
+
+    training = result["training"]
+    assert training["in_plan"] is True
+    assert training["week"] == 1
+    assert training["run"]["km"] == 5
+    assert training["gym"].startswith("Circuit — 2 rounds")
+    assert training["long_run"] is None
+
+
+def test_gym_today_prefers_the_quota_aware_session():
+    week = plan_week_for(date(2026, 12, 9))
+    assert _gym_today({"session_type": "push"}, "Upper B (pull) + core", week) == "Upper A (push) + core"
+    assert _gym_today({"session_type": "rest", "make_up": "pull"}, "Rest / mobility", week) == (
+        "Rest / mobility (or make up the missed pull session)"
+    )
+    assert _gym_today({"session_type": "rest", "make_up": None}, "45-75min easy bike ride", week) == (
+        "45-75min easy bike ride"
+    )
+
+
+class _FakeNow:
+    def strftime(self, fmt):
+        return "Sunday 13 Dec"
+
+
+def test_fallback_briefing_text_shows_plan_lines(monkeypatch):
+    import bot.scheduler as scheduler_module
+
+    monkeypatch.setattr(scheduler_module, "datetime", SimpleNamespace(
+        datetime=SimpleNamespace(now=lambda tz=None: _FakeNow())
+    ))
+    data = {
+        "training": {
+            "in_plan": True, "week": 1, "of_weeks": 20, "lighter_week": False,
+            "run": {"km": 7, "session": "7km long run, easy"},
+            "long_run": {"planned_km": 7, "recommended_km": 7, "reason": "on plan"},
+            "gym": "No gym — long run day", "target_pace": "5:17/km",
+        },
+    }
+
+    text = scheduler_module._deterministic_briefing(data)
+
+    assert "Marathon plan week 1/20." in text
+    assert "Run: 7km long run, easy." in text
+    assert "Gym: No gym — long run day." in text
+
+
+def test_fallback_briefing_text_shows_adjusted_long_run(monkeypatch):
+    import bot.scheduler as scheduler_module
+
+    monkeypatch.setattr(scheduler_module, "datetime", SimpleNamespace(
+        datetime=SimpleNamespace(now=lambda tz=None: _FakeNow())
+    ))
+    data = {
+        "training": {
+            "in_plan": True, "week": 9, "of_weeks": 20, "lighter_week": False,
+            "run": {"km": 18, "session": "18km long run, easy"},
+            "long_run": {"planned_km": 18, "recommended_km": 14, "reason": "week 8 missed"},
+            "gym": "No gym — long run day", "target_pace": "5:17/km",
+        },
+    }
+
+    text = scheduler_module._deterministic_briefing(data)
+
+    assert "Run: 14km long run instead of 18km — week 8 missed." in text

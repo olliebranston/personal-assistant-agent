@@ -507,12 +507,23 @@ async def test_get_daily_macros_returns_correct_targets():
 
 @pytest.mark.asyncio
 async def test_get_daily_macros_treats_a_run_day_as_a_training_day():
-    # A run now regularly substitutes for a leg day in the PPL rotation
-    # (tools/gym.py's leg-slot alternation) — it should get the elevated
-    # "weights" calorie target, not the rest-day one.
+    # Runs are most of the marathon block's training load — a run day gets
+    # the elevated "weights" calorie target, not the rest-day one.
     conn = _make_conn()
     from storage.models import GymSession, insert_session
     insert_session(conn, GymSession(date=date.today().isoformat(), session_type="run"))
+
+    result = await get_daily_macros(conn)
+
+    assert result["kcal_target"] == 3300
+    assert result["is_weights_day"] is True
+
+
+@pytest.mark.asyncio
+async def test_get_daily_macros_treats_a_circuit_day_as_a_training_day():
+    conn = _make_conn()
+    from storage.models import GymSession, insert_session
+    insert_session(conn, GymSession(date=date.today().isoformat(), session_type="circuit"))
 
     result = await get_daily_macros(conn)
 

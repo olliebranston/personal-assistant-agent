@@ -1,180 +1,183 @@
-# Running Context
+# Running Context — London Marathon 2027
 
-Companion to `docs/context/Gym-CONTEXT.md` — covers the running side of
-training in detail. Like every file in `docs/context/`, this is a
-human/design-reference document: nothing in the codebase reads it at
-runtime. Its content is hand-ported into `main.py`'s `_ROBIN_SYSTEM`
-(RUNNING KNOWLEDGE block) and `tools/gym.py`/`tools/running.py` — if this
-doc changes, those need updating too for it to have any actual effect.
+Companion to `docs/context/Gym-CONTEXT.md`. Like every file in
+`docs/context/`, this is a human/design reference: nothing reads it at
+runtime.
+
+**Where things live:**
+- **The plan:** `tools/running.py` (`_MARATHON_PLAN`, `TARGET_PACE`, `_TRAINING_RULES`). Robin reads it through `get_training_week`.
+- **The gym side:** `tools/gym.py` (`_due_session`, `_SESSION_PLANS["circuit"]`).
+- **The prose:** `main.py`'s `_ROBIN_SYSTEM` RUNNING KNOWLEDGE block.
+
+If this doc changes, those need updating too for it to have any effect.
 
 ---
 
 ## Goals
 
-| Goal | Current | Target |
-|------|---------|--------|
-| 5k time | 24:30 PB | Sub-20:00, by end of 2026 |
-| Marathon time | 3:50 PB | 3:20, London Marathon, April 2027 |
+**Race:** London Marathon, **Sun 25 April 2027**. It's a one-off two-day event that year, and Ollie's day is the Sunday.
+
+| Medal | Target |
+|-------|--------|
+| Bronze | sub-3:50 |
+| Silver | sub-3:45 |
+| Gold | sub-3:30 |
+
+**Starting point (Dec 2026):**
+- About two 7km runs in the previous 2 months.
+- ~3h/week of cycling until September 2026.
+- 2023 marathon: 3:50 on 3 runs a week and almost no gym. He paced it badly and faded.
+- No past running injuries. Avoiding them is a priority.
+
+**Build:**
+- 197cm and 105kg, so heavy for a runner.
+- The circuits and core work are there to make the body impact-ready, and to keep the torso lean and strong rather than bulky.
+
+**Dropped:** the sub-20 5k goal for end of 2026. The marathon takes priority.
 
 ---
 
-## 2026 Philosophy — Base, VO2max, Resilience
+## How this plan was built (Dec 2026)
 
-2026 is deliberately **not** a marathon block. The focus is:
+v1 was built around a "no run >10% longer than your longest in 30 days" guardrail ([2025 cohort study](https://pmc.ncbi.nlm.nih.gov/articles/PMC12421110)). It capped the long run at 25–28km, and Ollie rejected it. Don't reinstate that rule.
 
-1. **Aerobic base** — building the low-intensity volume (cycling commute +
-   easy running) that everything else sits on top of.
-2. **VO2max / running-specific fitness** — getting comfortable running
-   meaningfully faster than the 24:30 5k PB, via structured tempo/interval
-   work.
-3. **Resilience** — building the strength and connective-tissue tolerance
-   (knees, lower back specifically) to absorb a real training load without
-   breaking down, before that load actually arrives in marathon training.
+v2 was rebuilt from published plans:
+- [Runna 3-runs-a-week beginner plan](https://www.justgiving.com/wp-content/uploads/2025/11/runna-justgiving_sample_16-week-marathon-plan_beginner_3_km-2.pdf): long run 7km→32km in 13 weeks.
+- [TCS London Improver](https://www.londonmarathonevents.co.uk/sites/default/files/2025-10/2026_TCSLM_Improver_Training_Plan.pdf) and [Advanced](https://www.londonmarathonevents.co.uk/sites/default/files/2025-10/2026_TCSLM_Advanced_Training_Plan.pdf) plans (Martin Yelling): 16 weeks, a half marathon about 6 weeks out, and a longest run of 32–35km 3 weeks out with marathon-pace (MP) blocks.
+- [Hal Higdon Intermediate 1](https://www.halhigdon.com/training-programs/marathon-training/intermediate-1-marathon/): a step-back week every 3rd week.
 
-Marathon-specific periodization (MP-pace long runs, taper, race-week
-structure) is explicitly **out of scope for 2026**. Ollie will provide the
-actual marathon training plan at the start of 2027, once base fitness is
-established. Don't invent one before then.
+v2 was then independently reviewed and revised into **v3**, which is what's below. v3 fixed:
+- paces too aggressive for the goal
+- too hard a start
+- no recovery around the peak
+- a heavy taper
+- circuits badly placed next to the long run
 
-**Training model:** polarized (80/20) rather than a moderate-intensity
-grind — most volume easy, a small share hard, nothing in between.
-Research consistently backs this for both performance and injury risk:
-varying pace/load across the week reduces repetitive strain compared to
-running every session at a similar "medium" effort, and it's the standard
-approach for building a 5k/marathon base
-([Marathon Handbook — polarized training](https://marathonhandbook.com/polarized-training/)).
-In this plan, the cycling commute plus easy/long runs form the 80% easy
-volume; the Sunday tempo/interval session is the 20% hard work.
+Lighter weeks are there because every published plan has them. Fitness is banked in the recovery, and they absorb Christmas, illness and missed runs.
 
 ---
 
-## Weekly Structure
+## The 20-week plan
 
-| Day | Activity |
-|-----|----------|
-| Mon | Cycle commute + gym (PPL slot 1 or 2) |
-| Tue | Cycle commute only by default — no running scheduled, but fine on request (see "On-Demand Requests" below) |
-| Wed | Cycle commute + gym (PPL slot 2 or 3) |
-| Thu | Cycle commute only by default — no running scheduled, but fine on request |
-| Fri | Cycle commute + gym (PPL slot, if due) |
-| Sat | **Long/easy run** |
-| Sun | **Tempo or interval run** |
+TP = target marathon pace. Distances are km including warm-up and cool-down. **Bold = lighter week.**
 
-- **2 dedicated running days to start** — Saturday (long/easy) and Sunday
-  (tempo/interval). This can increase later in the year as resilience
-  builds, but there's no fixed schedule for that yet — reassess by feel,
-  don't force a 3rd day on a fixed date.
-- **The gym's 3rd PPL slot alternates between legs and run** (see
-  Gym-CONTEXT.md and `tools/gym.py:_next_leg_slot_type`) — so most weeks
-  effectively get either 2 or 3 running-flavoured sessions depending on
-  where the alternation lands.
-- **Cycling commute (Mon–Fri) is untracked easy aerobic volume** — it
-  counts toward the 80% base but isn't logged as a run.
-- **Ride before you run** on any day both happen — cycling is
-  concentric/non-impact and doesn't add eccentric loading before a run,
-  whereas running first and cycling after adds fatigue to an already
-  taxed system
-  ([TrainingPeaks — cycling for runners](https://www.trainingpeaks.com/blog/using-your-bike-commute-as-training/)).
-- **Competitive sport (golf, padel, tennis, football) is active recovery,
-  not running training** — don't count it toward weekly running volume.
+| Wk | Week of | Mon easy | Tue | Thu zone 2 | Sat | Sun long | Total |
+|---|---|---|---|---|---|---|---|
+| 1 | 7 Dec 2026 | – | 5 easy | 5 + 4 strides | – | 7 | 17 |
+| 2 | 14 Dec | – | 5 + 6 strides | 6 | – | 8 | 19 |
+| 3 | 21 Dec | – | 5 easy | 5 | – | 9 | 19 |
+| 4 | 28 Dec | – | 6: 6×1min brisk | 6 | – | 10 | 22 |
+| 5 | 4 Jan 2027 | 4 | 6: 8×1min brisk | 6 | – | 12 | 28 |
+| 6 | 11 Jan | 5 | 7: Primrose Hill 6×60s | 8 | – | 14 | 34 |
+| **7** | 18 Jan | – | 6 easy + strides | 5 | 8: parkrun time trial | 10 | 29 |
+| 8 | 25 Jan | 5 | 8: 5×800m | 9 | – | 16 | 38 |
+| 9 | 1 Feb | 6 | 9: 3×8min tempo | 10 | – | 18 | 43 |
+| 10 | 8 Feb | 6 | 9: 5×1km at 5k–10k effort | 10 | – | 20 | 45 |
+| **11** | 15 Feb | – | 6 easy + strides | 8 | 8: parkrun time trial | 14 | 36 |
+| 12 | 22 Feb | 7 | 10: 3×10min tempo | 12 | – | 23 | 52 |
+| 13 | 1 Mar | 7 | 10: 30min at TP | 12 | – | 25, last 5 at TP | 54 |
+| **14** | 8 Mar | 5 | 7 easy + strides | 6 | – | 21: half marathon race, Sun 14 Mar | 39 |
+| 15 | 15 Mar | 5 | 9 easy (recover from race) | 12 | – | 26 easy | 52 |
+| 16 | 22 Mar | 8 | 11: 40min at TP | 13 | – | 22 incl. 10 at TP | 54 |
+| 17 | 29 Mar | 7 | 11: 3×10min tempo | 10 | – | 32, last 6 at TP; stop at 3h20. Dress rehearsal | 60 |
+| 18 | 5 Apr | 6 | 9: 3×2km at TP | 9 | – | 18 | 42 |
+| 19 | 12 Apr | 5 | 8: 20min at TP | 7 | – | 12 | 32 |
+| 20 | 19 Apr | – | 6 incl. 12min at TP | 4 easy + strides | – | **RACE, Sun 25 Apr** | – |
 
----
-
-## On-Demand Requests & Missed-Session Recovery
-
-The Sat/Sun + leg-slot-alternation structure above is the **default plan**,
-not a hard constraint. In practice Ollie won't always land both weekend
-runs, and should be able to just ask for a run recommendation on any day —
-including Tue/Wed/Thu — and get a real answer, not a refusal based on the
-calendar.
-
-**When asked for a run on any day:**
-- Always give a suggestion — call `get_session_plan(session_type="run")`
-  for the menu of options (easy/long/tempo/interval/run-strength) and pick
-  what fits, regardless of what day it is or where the PPL rotation
-  currently sits.
-- Check recent load first: `get_weekly_running_summary` (what's already
-  been run this week) and recent gym history (`last_workout`/
-  `open_session_today` in ambient context, or `get_weekly_gym_summary`) for
-  whether a hard legs/run-strength session just happened.
-- Use judgment, not a fixed rule. If load already looks high, or Ollie's
-  mentioned soreness/tightness, it's right to push back — recommend an easy
-  run instead of intervals, recommend run-strength/prehab instead of a run
-  altogether, or recommend rest outright. Say why, don't just silently
-  comply with whatever was asked for.
-
-**Missed weekend run:** if the weekly summary shows Saturday's or Sunday's
-run didn't happen, it's reasonable to proactively suggest making it up on
-a Tue/Wed/Thu that week — framed as a suggestion ("didn't get Saturday's
-long run in — Tuesday could work if legs feel fresh"), not an obligation,
-and still subject to the same load-check/push-back judgment above (don't
-suggest a catch-up run on top of a session that already looks like a lot).
+Weeks 18–20 are the taper. The half marathon needs to be a **flat** course on or near Sun 14 Mar; a hilly one makes the result misleading.
 
 ---
 
-## Training Paces
+## Paces
 
-Rough VDOT-style paces derived from the 24:30 5k PB. These are **estimates
-to adjust by feel**, not fixed targets — recalculate as fitness improves
-through the year (a faster 5k time, or a race result, should trigger an
-update here and in `_SESSION_PLANS["run"]` in `tools/gym.py`).
+- **Easy / zone 2:** by heart rate on the Garmin Forerunner 55, conversational. Roughly 6:10–6:45/km for now.
+- **Long run:** roughly 6:00–6:30/km.
+- **Fast reps:** by effort until the week 7 time trial, then current 5k pace.
+- **Tempo:** comfortably hard. After week 7, 5k pace + 20–25s/km.
+- **TP:** **5:17/km (silver)** until the half, then set by the half result (table below).
 
-| Pace zone | Approx. pace | Use |
-|-----------|--------------|-----|
-| Easy | ~5:50–6:15/km | Aerobic base, long run, recovery jogs — conversational |
-| Tempo | ~5:10/km | Comfortably hard, threshold work |
-| Interval (VO2max) | ~4:35–4:40/km | 400–800m repeats, hardest structured effort |
-| 5k race pace (current) | ~4:54/km | 24:30 PB pace |
-| 5k race pace (target) | 4:00/km | Sub-20:00 goal — not a training pace yet, a destination |
+Each TP is set about 2 minutes under its goal time, rather than exactly at goal pace. Two things eat the margin. First, the slow first 5km costs 25–50s. Second, watches in London read 0.5–1% long, from tall buildings, Canary Wharf, and not running the tangents. Pace bare goal pace (e.g. 5:20 → 3:45:02) and a perfectly run race finishes just outside each target. Ollie chose the buffer, Dec 2026.
 
----
+| Half time | Race target | TP |
+|---|---|---|
+| 1:37 or faster | Gold, sub-3:30 | 4:56/km |
+| 1:37–1:41 | 3:35–3:40 (beats silver) | ~5:07/km |
+| 1:41–1:44 | Silver, sub-3:45 | 5:17/km |
+| 1:44–1:46 | Bronze, sub-3:50 | 5:24/km |
+| Over 1:46 | Reassess with Ollie | – |
 
-## Injury Prevention & Run-Strength Progression
-
-Ollie is specifically nervous about **knee and lower-back** injury as
-running volume increases. Research backs building strength work in from
-day one rather than after a niggle appears: strength training measurably
-reduces overuse-injury rates in runners, and plyometric work should
-progress conservatively rather than starting with loaded jumps
-([TrainHeroic — strength training for runners](https://www.trainheroic.com/blog/strength-training-for-runners/)).
-
-**Progression order** (earlier items first, add later items once the
-earlier ones feel comfortable and pain-free — this is feel-based, not a
-fixed number of weeks):
-
-1. **Foundational, bodyweight** — basic hops, squat jumps (bodyweight
-   only), glute bridges, bird-dogs, planks, side planks.
-2. **Core/anti-rotation for the lower back** — Pallof press, dead bugs,
-   suitcase carries — the core's job for running is resisting rotation
-   over a single planted leg, not just crunches.
-3. **Eccentric strength for the knees/hamstrings** — Nordic hamstring
-   curls (one of the most effective injury-prevention exercises for
-   runners), single-leg RDLs, calf raises.
-4. **Loaded plyometrics** — jump squats with added load, box jumps,
-   skater jumps — only once stages 1–3 are comfortable. Never introduce
-   these on fatigued legs (e.g. straight after a hard leg session) —
-   landing mechanics degrade under fatigue and that's when knee injuries
-   happen.
-
-This progression is what `_SESSION_PLANS["run"]`'s `"run-strength"` entry
-in `tools/gym.py` should be pulling from when Robin suggests a
-run-strength/prehab session for the alternating leg slot — lead with
-stages 1–2 early on, introduce stage 4 only once it's clearly warranted.
+The cut-offs are judgement calls, and Ollie kept them. A stricter set (≤1:35 / 1:40 / 1:43 / 1:45) would match the "real marathons are ~10 min slower than the Riegel prediction" correction exactly. After the half, change `TARGET_PACE` in `tools/running.py` and deploy.
 
 ---
 
-## Marathon 2027 — Placeholder
+## Rules
 
-Explicitly out of scope for 2026. Once Ollie provides the actual
-periodization plan (expected ~January 2027), this section should be
-replaced with the real block structure (base/build/peak/taper), long-run
-progression, marathon-pace work, and race-week plan — following the same
-pattern used by 16-week marathon plans generally: several weeks of
-aerobic-base extension, several weeks of marathon-specific build (pace
-work, longer long runs), a short peak, then a taper
-([Marathon Training Academy — 3:20 plan](https://www.marathontrainingacademy.com/product/320-marathon-training-plan)).
-Don't build this out speculatively before then.
+- **Missed long run:** repeat the last completed one rather than jumping ahead. From Sun 4 Apr, never make one up; carry on with the taper. `get_training_week`'s `long_run.recommended_km` applies this:
+  - A week's long run counts as done if any run logged that week reaches ≥90% of the planned km.
+  - Lighter and race weeks are never the reference.
+- **Missed weekday run:** skip it.
+- **Pain that changes his stride:** stop, rest, and don't make the session up. If it lasts more than a few days, suggest a physio.
+- **Gels:** on every training run of 20km or more, and in the half.
+- **Race pacing** (the 2023 mistake):
+  - First 5km 5–10s/km slower than TP.
+  - Hold TP to 32km. Only push after that.
+  - Pace from the official km/mile markers, not the watch's average.
 
 ---
 
-*Last updated: September 2026*
+## Weekly structure (gym + runs)
+
+| Day | AM | PM |
+|---|---|---|
+| Mon | Upper A (push) + core | Easy run (from wk 5) |
+| Tue | Circuit | Tue run (often run home via Regent's Park) |
+| Wed | Upper B (pull) + core | – |
+| Thu | Rest / mobility | Zone 2 run (long way home via Regent's Park) |
+| Fri | Circuit | – |
+| Sat | Easy 45–75min bike ride, or the time trial (wks 7, 11) | – |
+| Sun | Long run | – |
+
+**Gym limits:**
+- At most 2 upper-body sessions and 2 circuits a week.
+- No Saturday circuit, so legs are fresh for the long run.
+- Leg weight training is dropped for the block.
+
+Robin works this out from weekly quotas rather than a rolling rotation (`tools/gym.py:_due_session`):
+- A missed Monday push shows up on Wednesday.
+- A rest day can offer a missed upper session as a make-up, except on Sunday.
+- Race week never offers a circuit.
+
+**Not logged:** the walking commute (~30 min each way), the Saturday ride and competitive sport (golf, padel, tennis, football). None of these count as runs.
+
+### The circuit (stability, proprioception, impact prep)
+
+High-step rotations, walkout push-ups, jump squats, mountain climber push-ups, reverse lunges.
+- **Timing:** 45s on / 15s off each, so 5 minutes a round.
+- **Rounds:** round 1 is a gentle warm-up. Rest 30–60s between rounds. Finish with a few minutes' walk or jog.
+- **Add-on after each circuit:** 2–3 sets of calf raises plus step-ups or split squats. Skip the add-ons in weeks 18–20.
+- **Logging:** as one `log_exercises` item named `circuit`, with sets = rounds completed, reps = 0, details in notes. The add-ons log as normal exercises.
+
+| Weeks | Circuits | Rounds | Notes |
+|---|---|---|---|
+| 1 | 2 | 2 | No jumps: bodyweight squats instead of jump squats |
+| 2 | 2 | 3 | Jump squats in 1 round only |
+| 3–4 | 2 (1 ok at Christmas) | 3 | Controlled jumps |
+| 5–6 | 2 | 4 | Not all-out |
+| 7 | 1 (Tue) | 3 | Lighter week |
+| 8–10, 12–13 | 2 | 5 | Last round all-out on Tuesday only; Friday controlled |
+| 11, 14 | 1 (Tue) | 3 | Lighter weeks |
+| 15–17 | 2 | 3 | Controlled. Wk 15's Tuesday (2 days after the half) is 2 controlled rounds |
+| 18–19 | 1 (Tue) | 2 | Light |
+| 20 | 0 | – | Race week |
+
+---
+
+## Later (not built yet)
+
+- Importing runs from Garmin Connect instead of logging by hand.
+- Automatic TP from the half result.
+- Revisiting the `short` gym session type (bucket 3 trim).
+
+---
+
+*Last updated: December 2026*

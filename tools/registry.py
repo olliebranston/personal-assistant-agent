@@ -166,6 +166,7 @@ def build_tool_registry(
         "log_run": functools.partial(running.log_run, conn),
         "get_recent_runs": functools.partial(running.get_recent_runs_tool, conn),
         "get_weekly_running_summary": functools.partial(running.get_weekly_running_summary, conn),
+        "get_training_week": functools.partial(running.get_training_week, conn),
         "log_food": functools.partial(
             meal.log_food, conn, turn_totals=turn_totals, turn_logged_ids=turn_logged_ids
         ),
