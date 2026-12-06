@@ -430,3 +430,56 @@ def test_backtest_only_uses_elite_data_visible_before_the_deadline():
     data["elite_own"][4] = {1: 1.0}  # the future — must not change the GW4 score
     s = Strategy("own", own_weight=1.0)
     assert score(1, data["players"][1], 4, data, s) == pytest.approx(5.0 + 0.5)
+
+
+# ── Season-replay fixes (Dec 2026): hits on points, TC armband, elite tiebreak ──
+
+
+def _captain_fixture():
+    from tests.fpl_fixtures import synthetic_bootstrap, synthetic_fixtures
+    from tools.fpl import element_index, team_index
+
+    boot = synthetic_bootstrap(num_gws=5)
+    elements, teams = element_index(boot), team_index(boot)
+    squad = legal_squad_ids()
+    xi = set(sorted(squad)[:11])
+    result = SolveResult(squad=squad, xi=xi, captain=min(xi), vice=max(xi))
+    a, b, c = sorted(xi)[:3]
+    gw_xp = {e: 1.0 for e in xi}
+    gw_xp.update({a: 6.0, b: 5.5, c: 2.0})  # a and b within the 2-point "close" band
+    return result, elements, teams, synthetic_fixtures(num_gws=5), gw_xp, a, b, c
+
+
+def test_elite_captaincy_breaks_a_close_call_but_not_a_clear_one():
+    from tools.fpl import _captain_section
+
+    result, elements, teams, fixtures, gw_xp, a, b, _c = _captain_fixture()
+    kw = dict(gw_xp=gw_xp)
+    assert _captain_section(result, {}, elements, teams, fixtures, 1, **kw)["pick"] == a
+    swapped = _captain_section(result, {}, elements, teams, fixtures, 1, elite_captaincy={a: 0.1, b: 0.5}, **kw)
+    assert swapped["pick"] == b and "Elite tiebreak" in swapped["rationale"]
+    small_gap = _captain_section(result, {}, elements, teams, fixtures, 1, elite_captaincy={a: 0.3, b: 0.4}, **kw)
+    assert small_gap["pick"] == a
+    gw_xp[a] = 9.0  # now a clear pick: the elite can't overrule it
+    assert _captain_section(result, {}, elements, teams, fixtures, 1, elite_captaincy={b: 0.9}, **kw)["pick"] == a
+
+
+def test_triple_captain_week_puts_the_armband_on_the_planned_player():
+    from tools.fpl import _captain_section
+
+    result, elements, teams, fixtures, gw_xp, a, _b, c = _captain_fixture()
+    cap = _captain_section(result, {}, elements, teams, fixtures, 1, gw_xp=gw_xp, force_captain=c)
+    assert cap["pick"] == c and "Triple Captain" in cap["rationale"]
+    assert cap["vice"] != c
+
+
+def test_a_hit_must_pay_for_itself_in_points_not_crowd_bonus():
+    """Season replay: letting the crowd bonus justify -4s cost 12 points of
+    extra hits and finished 20 points worse. Only projected points count."""
+    from tools.fpl import hit_pays_for_itself
+
+    assert hit_pays_for_itself(0.5, 0)          # free moves are always eligible
+    assert not hit_pays_for_itself(5.9, 4)      # +5.9 points doesn't clear 4 + 2
+    assert hit_pays_for_itself(6.1, 4)
+    assert not hit_pays_for_itself(9.9, 8)      # two hits need > 8 + 2
+    assert hit_pays_for_itself(10.1, 8)

@@ -930,16 +930,19 @@ def _biggest_double_gw(shapes: dict[int, dict], start_gw: int, end_gw: int) -> i
 def _tc_target(
     fixtures: list[dict], elements: dict[int, dict], current_squad: set[int],
     start_gw: int, end_gw: int, prefer_doubles: bool,
-) -> tuple[int, str] | None:
+) -> tuple[int, str, int] | None:
     """Best gameweek in range for Triple Captain, among currently-owned
     premiums (£9.0m+) — set 1 doctrine wants a clean single at the easiest
     fixture (lowest FDR); set 2 doctrine prefers a double. No owned premium
     (e.g. no squad synced yet) means no basis for a number, so this returns
-    None rather than guessing."""
+    None rather than guessing. Returns (gw, why, element_id) — the element is
+    who the armband goes on if the chip is played (replay, Dec 2026: the
+    chip week came from Fernandes's fixture but the armband went to De
+    Cuyper, who scored 0)."""
     premiums = [eid for eid in current_squad if elements.get(eid, {}).get("now_cost", 0) >= _PREMIUM_COST_TENTHS]
     if not premiums:
         return None
-    best: tuple[float, int, str] | None = None  # (sort_key, gw, description)
+    best: tuple[float, int, str, int] | None = None  # (sort_key, gw, description, element)
     for gw in range(start_gw, end_gw + 1):
         for eid in premiums:
             el = elements[eid]
@@ -953,12 +956,12 @@ def _tc_target(
             else:
                 continue
             if best is None or sort_key < best[0] or (sort_key == best[0] and gw < best[1]):
-                best = (sort_key, gw, el["web_name"])
+                best = (sort_key, gw, el["web_name"], eid)
     if best is None:
         return None
-    sort_key, gw, name = best
+    sort_key, gw, name, eid = best
     kind = "double" if sort_key < 0 else "single"  # doubles are always sorted negative, see above
-    return gw, f"{name}'s best-looking {kind} fixture in the window"
+    return gw, f"{name}'s best-looking {kind} fixture in the window", eid
 
 
 def _chip_targets(
@@ -1002,8 +1005,8 @@ def _chip_targets(
     if "3xc" in remaining:
         tc = _tc_target(fixtures, elements, current_squad, current_gw, end_gw, prefer_doubles=(active_set == 2))
         if tc:
-            gw, why = tc
-            targets["3xc"] = {"gw": gw, "rationale": why}
+            gw, why, eid = tc
+            targets["3xc"] = {"gw": gw, "rationale": why, "element": eid}
 
     return targets
 
@@ -1439,6 +1442,8 @@ def _captain_section(
     teams: dict[int, dict], fixtures: list[dict], gw: int,
     eo_by_element: dict[int, float] | None = None, mode: str | None = None,
     gw_xp: dict[int, float] | None = None,
+    elite_captaincy: dict[int, float] | None = None,
+    force_captain: int | None = None,
 ) -> dict:
     """§ output contract upgrade, PHASE3-BRIEF.md Step 2: captaincy cost 20
     points in GW2 alone (owned both Fernandes and Haaland, captained the
@@ -1500,6 +1505,30 @@ def _captain_section(
                 f"({runner_eo:.0f}% vs {pick_eo:.0f}%)."
             )
             captain_id, runner_up_id = runner_up_id, captain_id
+
+    # Dec 2026: with no league-EO call, a close race goes to whoever the elite
+    # captained clearly more last week. The GW2-6 replay captained De Cuyper,
+    # Calafiori, Bogle and Saka on noisy early xP; top managers didn't.
+    if margin != "clear" and not tiebreak_note and elite_captaincy and runner_up_id is not None:
+        pick_share = elite_captaincy.get(captain_id, 0.0)
+        runner_share = elite_captaincy.get(runner_up_id, 0.0)
+        if runner_share - pick_share >= _ELITE_CAPTAIN_MARGIN:
+            tiebreak_note = (
+                f" Elite tiebreak: {elements[runner_up_id]['web_name']} preferred over "
+                f"{elements[captain_id]['web_name']} — captained by {runner_share:.0%} of top managers "
+                f"last week vs {pick_share:.0%}."
+            )
+            captain_id, runner_up_id = runner_up_id, captain_id
+
+    # Triple Captain week: the armband goes on the player the chip was planned for.
+    if force_captain is not None and force_captain in result.xi and force_captain != captain_id:
+        tiebreak_note = (
+            f" Triple Captain week: armband on {elements[force_captain]['web_name']}, "
+            "the player the chip was planned around."
+        )
+        if runner_up_id == force_captain:
+            runner_up_id = captain_id
+        captain_id = force_captain
 
     pick_xp = _xp(captain_id)
     alternatives = [_candidate_row(eid) for eid in ([runner_up_id] if runner_up_id is not None else []) + starters_by_xp[1:2]]
@@ -1644,6 +1673,12 @@ def _active_preference_ids(conn: sqlite3.Connection, kind: str) -> set[int]:
 _OPTION_IDS = {0: "hold", 1: "single", 2: "aggressive"}
 
 
+def hit_pays_for_itself(points_gain: float, hit: int) -> bool:
+    """A plan with a hit is only eligible if its projected POINTS gain over hold
+    beats the hit plus the 2-point bias (so > 6 for a -4). Free plans always are."""
+    return hit == 0 or points_gain - hit > RECOMMENDATION_BIAS_PER_HIT
+
+
 def _option_id(transfer_count: int) -> str:
     return _OPTION_IDS.get(transfer_count, f"t{transfer_count}")
 
@@ -1771,6 +1806,7 @@ def _sources_section(
     }
 
 
+_ELITE_CAPTAIN_MARGIN = 0.15  # 15 points more of the elite sample captaining the runner-up
 _CHIP_SQUAD_DIFFERENTIALS = 2  # a chip squad may take two calculated punts, not a squad of them
 
 
@@ -2046,17 +2082,23 @@ async def get_fpl_recommendation(
             logger.error("get_fpl_recommendation: solver infeasible: %s", exc)
             return {"error": f"no legal squad found ({exc}) — check forced preferences aren't contradictory"}
 
-        hold_xp = results_by_id["hold"].total_horizon_xp
-        recommended_id = max(
-            results_by_id, key=lambda k: plan_value(results_by_id[k], hold_xp, free_transfers),
-        )
-
         def _points(r: SolveResult) -> float:
             bw = base_kwargs["bench_weight"]
             return (sum(points_hx.get(e, 0.0) * (2 if e == r.captain else 1) for e in r.xi)
                     + bw * sum(points_hx.get(e, 0.0) for e in r.squad - r.xi))
 
+        hold_xp = results_by_id["hold"].total_horizon_xp
         hold_points = _points(results_by_id["hold"])
+        # A hit has to pay for itself in projected POINTS (> 4 + the 2-point
+        # bias). The crowd bonus may choose between free options but can't buy
+        # a -4: the season replay took 28 points of hits with it, 16 without,
+        # and finished 20 points better without.
+        eligible = {
+            k: r for k, r in results_by_id.items() if hit_pays_for_itself(_points(r) - hold_points, r.hit)
+        }
+        recommended_id = max(
+            eligible, key=lambda k: plan_value(eligible[k], hold_xp, free_transfers),
+        )
         warnings = list(in_problems) + list(out_problems)
         options = []
         warned_incoming: set[int] = set()
@@ -2084,7 +2126,7 @@ async def get_fpl_recommendation(
                     (solve(**solve_kwargs, transfer_count=n) for n in range(0, max_transfers + 1)),
                     key=lambda r: plan_value(r, hold_xp, free_transfers),
                 )
-                forced_best = max(results_by_id.values(), key=lambda r: plan_value(r, hold_xp, free_transfers))
+                forced_best = max(eligible.values(), key=lambda r: plan_value(r, hold_xp, free_transfers))
                 cost = max(_points(baseline_best) - _points(forced_best), 0.0)
                 if cost > 0.05:
                     names = ", ".join(elements[e]["web_name"] for e in force_in_ids if e in elements)
@@ -2107,9 +2149,18 @@ async def get_fpl_recommendation(
         captain_candidate_ids = set(starters_by_xp[:3])
         eo_by_element = _captain_eo_context(conn, gw, captain_candidate_ids)
         mode = await _eo_mode_for_ollie(gw) if eo_by_element else None
+        # Triple Captain: play it in the planned week, on the planned player —
+        # only if he's actually starting this week.
+        tc_target = (chips_status.get("targets") or {}).get("3xc") if "error" not in chips_status else None
+        force_captain = None
+        if (tc_target and tc_target.get("gw") == gw and tc_target.get("element") in recommended_result.xi
+                and not chip_info.get("play")):
+            chip_info["play"] = "3xc"
+            force_captain = tc_target["element"]
         captain_section = _captain_section(
             recommended_result, candidate_by_id, elements, teams, fixtures, gw,
             eo_by_element=eo_by_element, mode=mode, gw_xp=gw_xp,
+            elite_captaincy=signals["captaincy"], force_captain=force_captain,
         )
         lineup_section = _lineup_section(
             recommended_result, current_starting, elements, teams, fixtures, gw, gw_candidate_by_id,

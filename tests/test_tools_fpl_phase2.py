@@ -369,8 +369,9 @@ def test_tc_target_picks_easiest_single_fixture_for_an_owned_premium():
         {"event": 6, "team_h": 10, "team_a": 99, "team_h_difficulty": 4, "team_a_difficulty": 2},
         {"event": 7, "team_h": 10, "team_a": 98, "team_h_difficulty": 1, "team_a_difficulty": 5},
     ]
-    gw, why = fpl_tools._tc_target(fixtures, elements, {1}, start_gw=6, end_gw=7, prefer_doubles=False)
+    gw, why, eid = fpl_tools._tc_target(fixtures, elements, {1}, start_gw=6, end_gw=7, prefer_doubles=False)
     assert gw == 7  # FDR 1 beats FDR 4
+    assert eid == 1
     assert "Star" in why
 
 
@@ -387,7 +388,7 @@ def test_tc_target_prefers_a_double_when_set2_doctrine_applies():
         {"event": 7, "team_h": 10, "team_a": 98, "team_h_difficulty": 3, "team_a_difficulty": 3},  # double leg 1
         {"event": 7, "team_h": 97, "team_a": 10, "team_h_difficulty": 3, "team_a_difficulty": 3},  # double leg 2
     ]
-    gw, why = fpl_tools._tc_target(fixtures, elements, {1}, start_gw=6, end_gw=7, prefer_doubles=True)
+    gw, why, _eid = fpl_tools._tc_target(fixtures, elements, {1}, start_gw=6, end_gw=7, prefer_doubles=True)
     assert gw == 7
     assert "double" in why
 
