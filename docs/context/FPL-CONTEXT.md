@@ -65,7 +65,8 @@ available to us are three, and none of them are the model:
 | Triple Captain | GW1–19 | GW20–38 |
 | Bench Boost | GW1–19 | GW20–38 |
 
-- **Set 1 expires at the GW19 deadline: 13:30 GMT, Sat 2 Jan 2027.** Unused = lost.
+- **Set 1 expires at the GW19 deadline: 18:30 GMT, Fri 1 Jan 2027** (per the live API — an
+  earlier version of this doc said Sat 2 Jan 13:30, which was wrong). Unused = lost.
 - One chip per gameweek. If you Free Hit in GW19 you cannot Free Hit in GW20.
 
 ### Scoring changes for 2026/27
@@ -194,7 +195,7 @@ well as last season — don't double-count.
 The single biggest error casual managers make is **hoarding first-half chips for
 double gameweeks that never come.** Double and blank gameweeks are almost entirely
 a *second-half* phenomenon (FA Cup rounds and European rescheduling, roughly
-GW25–37). Before GW19 there is usually nothing to save for, and on 2 January your
+GW25–37). Before GW19 there is usually nothing to save for, and on 1 January your
 unused chips evaporate.
 
 Therefore:
@@ -462,7 +463,7 @@ interesting one.
 3. **Don't let the LLM pick players.** Firewall in §4.1.
 4. **Don't chase team value.** The 50% sell-on fee means value gains are half-real,
    and points beat value every time.
-5. **Don't hoard first-half chips.** They expire 2 Jan. §2.7.
+5. **Don't hoard first-half chips.** They expire 1 Jan (GW19 deadline). §2.7.
 6. **Don't over-transfer.** The agent's default recommendation should frequently
    be "roll it."
 7. **Don't trust a single-season backtest.** 38 gameweeks is a tiny sample.

@@ -17,6 +17,7 @@ from storage.models import (
     NOTIFICATIONS_SENT_DDL,
     PLAYER_SNAPSHOT_DDL,
     PREFERENCE_DDL,
+    FPL_SIGNAL_DDLS,
     RIVAL_HISTORY_DDL,
     RIVAL_PICKS_DDL,
     RIVALS_DDL,
@@ -35,6 +36,8 @@ def _make_conn() -> sqlite3.Connection:
         NOTIFICATIONS_SENT_DDL, ACKNOWLEDGEMENTS_DDL, XP_PREDICTION_DDL,
         PREFERENCE_DDL, GAMEWEEK_SHAPE_DDL, RIVALS_DDL, RIVAL_PICKS_DDL, RIVAL_HISTORY_DDL,
     ):
+        conn.execute(ddl)
+    for ddl in FPL_SIGNAL_DDLS:
         conn.execute(ddl)
     conn.commit()
     return conn

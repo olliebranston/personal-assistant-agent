@@ -31,18 +31,32 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import config
-from services import fpl_calendar, fpl_client, fpl_league, fpl_xp, fpl_xp_v1
+from services import (
+    fpl_calendar,
+    fpl_chips,
+    fpl_client,
+    fpl_elite,
+    fpl_external,
+    fpl_league,
+    fpl_signals,
+    fpl_xp,
+    fpl_xp_v1,
+)
 from services.fpl_optimiser import (
+    BENCH_WEIGHT,
     HIT_COST_PER_TRANSFER,
+    MAX_FREE_TRANSFERS,
     RECOMMENDATION_BIAS_PER_HIT,
     Candidate,
     OptimiserInfeasible,
     SolveResult,
     compute_selling_price,
-    net_value,
-    solve,
+    free_transfers_next_week,
+    pick_lineup,
+    plan_value,
     verify_squad_value,
 )
+from services.fpl_optimiser import solve as _solve
 from services.fpl_optimiser import POS as _OPT_POS
 from services.fpl_validate import validate_solve
 from storage.models import (
@@ -62,7 +76,10 @@ from storage.models import (
     get_rival_history_row,
     get_rival_picks,
     get_xp_model_versions,
+    get_elite_picks,
+    get_latest_recommendation,
     get_xp_predictions,
+    log_recommendation,
     log_xp_predictions,
     prune_expired_preferences,
     set_acknowledged,
@@ -737,6 +754,36 @@ async def build_pre_deadline_facts(conn: sqlite3.Connection, gw: int | None = No
     except Exception as exc:
         logger.warning("build_pre_deadline_facts failed: %s", exc)
         return {"error": str(exc)}
+
+
+async def reconcile_with_recommendation(conn: sqlite3.Connection, gw: int) -> dict | None:
+    """Robin's last recommendation for `gw` vs what Ollie actually fielded —
+    the record the GW1-14 post-mortem couldn't produce. None if there was no
+    logged recommendation or no synced picks.
+
+    Points are raw player scores with the multipliers as fielded, before
+    auto-subs and hits, for both sides — a like-for-like comparison of the
+    two teams, not a reconstruction of the official score."""
+    rec = get_latest_recommendation(conn, gw)
+    picks = get_my_picks(conn, gw)
+    if rec is None or not picks:
+        return None
+    squad = {p["element_id"] for p in picks}
+    transfers = json.loads(rec["transfers_json"])
+    actual_captain = next((p["element_id"] for p in picks if p["is_captain"]), None)
+    points = await fpl_client.live(gw)
+    rec_xi = json.loads(rec["xi_json"])
+    robin_points = sum(points.get(e, 0) for e in rec_xi) + points.get(rec["captain"], 0)
+    your_points = sum(points.get(p["element_id"], 0) * p["multiplier"] for p in picks)
+    return {
+        "gw": gw,
+        "transfers_recommended": len(transfers),
+        "transfers_followed": sum(1 for t in transfers if t["in"] in squad),
+        "captain_recommended": rec["captain"],
+        "captain_followed": actual_captain == rec["captain"],
+        "robin_xi_points": robin_points,
+        "your_points": your_points,
+    }
 
 
 async def get_fpl_model_accuracy(conn: sqlite3.Connection, gw: int | None = None) -> dict:
@@ -1566,7 +1613,7 @@ def _option_rationale(opt_id: str, pairs: list[dict], hit: int, xp_delta: float,
     if opt_id == "hold" or not pairs:
         if free_transfers >= 5:
             return "Free transfers are already capped at 5 — use one soon or a rolled transfer goes to waste."
-        return f"Bank the transfer; {free_transfers} free transfer(s) available next week."
+        return f"Bank the transfer; {free_transfers_next_week(free_transfers, 0)} free transfer(s) available next week."
 
     names_in = ", ".join(elements[p["in"]]["web_name"] for p in pairs)
     line = f"{names_in} projects {xp_delta:+.1f} xP over the next {_HORIZON} gameweeks"
@@ -1592,6 +1639,221 @@ def _active_preference_ids(conn: sqlite3.Connection, kind: str) -> set[int]:
     prune_expired_preferences(conn, now_utc().isoformat())
     rows = get_active_preferences(conn, now_utc().isoformat())
     return {int(r["value"]) for r in rows if r["kind"] == kind}
+
+
+_OPTION_IDS = {0: "hold", 1: "single", 2: "aggressive"}
+
+
+def _option_id(transfer_count: int) -> str:
+    return _OPTION_IDS.get(transfer_count, f"t{transfer_count}")
+
+
+async def _gather_signals(conn: sqlite3.Connection, data: dict, gw: int) -> dict:
+    """Elite crowd + Solio + field momentum for this recommendation. Reads the
+    elite data already synced by the tick (no network here); refreshes Solio
+    if stale. Every piece is optional — a missing source just contributes
+    nothing, it never blocks the recommendation."""
+    elite_gw = fpl_elite.latest_usable_gw(conn, gw - 1)
+    own = fpl_elite.ownership(conn, elite_gw) if elite_gw else {}
+    mom = fpl_elite.momentum(conn, elite_gw) if elite_gw else {}
+    capt = fpl_elite.captaincy(conn, elite_gw) if elite_gw else {}
+    total_players = data.get("total_players") or 0
+    field = {el["id"]: fpl_elite.field_net_share(el, total_players) for el in data["elements"]}
+    try:
+        solio_rows = await fpl_external.refresh(conn, gw, data, now_utc())
+    except Exception as exc:  # an external feed must never cost Ollie his recommendation
+        logger.warning("Solio refresh failed: %s", exc)
+        solio_rows = []
+    return {
+        "elite_gw": elite_gw,
+        "elite_sample": len({p["entry_id"] for p in get_elite_picks(conn, elite_gw)}) if elite_gw else 0,
+        "own": own, "momentum": mom, "captaincy": capt, "field": field,
+        "solio": {r["element_id"]: r for r in solio_rows},
+    }
+
+
+async def _money_position(
+    current_squad: set[int], elements: dict[int, dict],
+) -> tuple[list[dict], int, int, dict[int, int]]:
+    """(history rows, free transfers, bank, selling price per owned player) —
+    the financial position every squad decision starts from."""
+    history = await fpl_client.entry_history(config.FPL_TEAM_ID)
+    past = normalize_history_rows(history)
+    free_transfers = compute_free_transfers(past)
+    last_row = past[-1] if past else None
+    bank = last_row["bank"] if last_row and last_row.get("bank") is not None else 0
+    transfer_rows = await fpl_client.transfers(config.FPL_TEAM_ID)
+    basis = cost_basis(current_squad, transfer_rows, elements)
+    selling_price = {eid: compute_selling_price(basis[eid], elements[eid]["now_cost"]) for eid in current_squad}
+    return past, free_transfers, bank, selling_price
+
+
+def _apply_signals(
+    signals: dict, candidates: list[Candidate], raw_predictions: dict[int, dict[int, float]], gw: int,
+    horizon_gws: int | None = None,
+) -> tuple[list[Candidate], dict[int, float], dict[int, float], set[int]]:
+    """Dec 2026 rebuild: plan on Robin's xP blended with Solio for this GW,
+    plus the elite-crowd bonus (services/fpl_signals.py). Returns
+    (candidates with planning horizon_xp, this-GW blended xP, Robin-only
+    this-GW xP, differential ids). The lineup and captain use the this-GW
+    xP — points only, no crowd bonus. horizon_gws=1 plans on this week alone
+    (Free Hit)."""
+    solio = signals["solio"]
+    robin_gw_xp = {eid: by_gw.get(gw, 0.0) for eid, by_gw in raw_predictions.items()}
+    gw_xp = {
+        eid: fpl_signals.blend_gw_xp(x, solio[eid]["xp"] if eid in solio else None)
+        for eid, x in robin_gw_xp.items()
+    }
+
+    def _raw(eid: int) -> dict[int, float]:
+        by_gw = raw_predictions[eid]
+        if horizon_gws is None:
+            return by_gw
+        return {g: v for g, v in by_gw.items() if g < gw + horizon_gws}
+
+    adjusted = [
+        dataclasses.replace(c, horizon_xp=fpl_signals.planning_horizon_xp(
+            _raw(c.element_id), gw,
+            solio[c.element_id]["xp"] if c.element_id in solio else None,
+            fpl_signals.crowd_bonus(
+                signals["own"].get(c.element_id, 0.0),
+                signals["momentum"].get(c.element_id, 0.0),
+                signals["field"].get(c.element_id, 0.0),
+            ),
+        ))
+        for c in candidates
+    ]
+    differential_ids = {
+        c.element_id for c in adjusted
+        if signals["own"].get(c.element_id, 0.0) < fpl_signals.DIFFERENTIAL_OWNERSHIP
+    } if signals["own"] else set()
+    return adjusted, gw_xp, robin_gw_xp, differential_ids
+
+
+def _sources_section(
+    signals: dict, result: SolveResult, pairs: list[dict], elements: dict[int, dict],
+    robin_gw_xp: dict[int, float], captain_id: int,
+) -> dict:
+    """What each input says about the recommendation — so Ollie can see when
+    Robin, Solio and the elite agree, and when one of them is the odd one out."""
+    own, mom, solio = signals["own"], signals["momentum"], signals["solio"]
+
+    def _pct(x: float | None) -> int | None:
+        return round(x * 100) if x is not None else None
+
+    incoming = []
+    for p in pairs:
+        eid = p["in"]
+        incoming.append({
+            "name": elements[eid]["web_name"],
+            "elite_own_pct": _pct(own.get(eid)) if own else None,
+            "elite_change_pct": _pct(mom.get(eid)) if mom else None,
+            "solio_xp": round(solio[eid]["xp"], 1) if eid in solio else None,
+            "robin_xp": round(robin_gw_xp.get(eid, 0.0), 1),
+        })
+
+    solio_capt = [r for r in solio.values() if r.get("captain_xp") is not None]
+    solio_top = max(solio_capt, key=lambda r: r["captain_xp"])["element_id"] if solio_capt else None
+    capt = signals["captaincy"]
+    elite_top = max(capt, key=capt.get) if capt else None
+    return {
+        "elite_gw": signals["elite_gw"],
+        "elite_sample": signals["elite_sample"],
+        "xi_elite_ownership_pct": round(sum(own.get(e, 0.0) for e in result.xi) * 100) if own else None,
+        "incoming": incoming,
+        "captain_check": {
+            "robin": elements[captain_id]["web_name"],
+            "solio": elements[solio_top]["web_name"] if solio_top in elements else None,
+            "elite_last_gw": elements[elite_top]["web_name"] if elite_top in elements else None,
+        },
+        "solio_used": bool(solio),
+        "attribution": fpl_external.ATTRIBUTION if solio else None,
+    }
+
+
+_CHIP_SQUAD_DIFFERENTIALS = 2  # a chip squad may take two calculated punts, not a squad of them
+
+
+async def get_fpl_chip_squad(conn: sqlite3.Connection, chip: str) -> dict:
+    """The best squad for a Wildcard or Free Hit this gameweek, from the same
+    solver and signals as the weekly recommendation — so a chip squad is never
+    built by hand again (GW1-14: the hand-built GW6 Wildcard cost ~68 points
+    over the next six weeks; the GW12 Free Hit scored 4 fewer than the team it
+    replaced).
+
+    Wildcard plans on the 5-GW horizon (the squad is kept). Free Hit plans on
+    this gameweek only (the squad reverts after it). Both use selling prices +
+    bank as the budget, and at most two new differentials."""
+    err = _not_configured()
+    if err:
+        return err
+    if chip not in ("wildcard", "freehit"):
+        return {"error": "chip must be 'wildcard' or 'freehit'"}
+    try:
+        data = await fpl_client.bootstrap()
+        sync_gameweeks_from_bootstrap(conn, data)
+        elements = element_index(data)
+        tgw = target_gameweek(conn)
+        if tgw is None:
+            return {"error": "no upcoming gameweek found"}
+        gw = tgw["gw"]
+        _squad_gw, owned = owned_element_ids(conn)
+        current_squad = set(owned)
+        if not current_squad:
+            return {"error": "no squad on record yet — chip squads start once your squad has synced"}
+
+        fixtures = await fpl_client.fixtures()
+        _past, _ft, bank, selling_price = await _money_position(current_squad, elements)
+        candidates, raw_predictions, _ = _build_candidate_pool(data, fixtures, gw, _HORIZON, current_squad)
+        signals = await _gather_signals(conn, data, gw)
+        candidates, gw_xp, _robin, differential_ids = _apply_signals(
+            signals, candidates, raw_predictions, gw, horizon_gws=1 if chip == "freehit" else None,
+        )
+        kwargs = dict(candidates=candidates, current_squad=current_squad, selling_price=selling_price, bank=bank)
+        hold = _solve(**kwargs, free_transfers=1, transfer_count=0)
+        try:
+            result = _solve(**kwargs, free_transfers=15, differential_ids=differential_ids,
+                            max_new_differentials=_CHIP_SQUAD_DIFFERENTIALS)
+        except OptimiserInfeasible:
+            result = _solve(**kwargs, free_transfers=15)
+
+        positions = {c.element_id: c.position for c in candidates}
+        xi, bench = pick_lineup(result.squad, positions, gw_xp)
+        result = dataclasses.replace(result, xi=xi)
+        captain = max(xi, key=lambda e: gw_xp.get(e, 0.0))
+        own = signals["own"]
+
+        warned = {e for e in result.squad if status_flag(elements[e])}
+        outcome = validate_solve(result, elements, selling_price, bank, warned_element_ids=warned)
+        if not outcome.valid:
+            return {"error": "chip squad failed validation: " + "; ".join(outcome.errors)}
+
+        def _row(eid: int) -> dict:
+            el = elements[eid]
+            return {
+                "element": eid, "name": el["web_name"], "pos": positions[eid],
+                "price": el["now_cost"] / 10, "xp_this_gw": round(gw_xp.get(eid, 0.0), 1),
+                "elite_own_pct": round(own[eid] * 100) if own and eid in own else (0 if own else None),
+            }
+
+        pos_order = {"GK": 0, "DEF": 1, "MID": 2, "FWD": 3}
+        return {
+            "chip": chip,
+            "chip_name": _CHIP_NAMES[chip],
+            "gameweek": gw,
+            "planned_over_gws": 1 if chip == "freehit" else _HORIZON,
+            "transfers": _pair_transfers(result.transfers_out, result.transfers_in, elements),
+            "xi": sorted((_row(e) for e in xi), key=lambda r: (pos_order[r["pos"]], -r["xp_this_gw"])),
+            "bench": [_row(e) for e in bench],
+            "captain": elements[captain]["web_name"],
+            "projected_gain_vs_current": round(result.total_horizon_xp - hold.total_horizon_xp, 1),
+            "xi_elite_ownership_pct": round(sum(own.get(e, 0.0) for e in xi) * 100) if own else None,
+            "warnings": [f"{elements[e]['web_name']} flagged: {status_flag(elements[e])}" for e in sorted(warned)],
+            "attribution": fpl_external.ATTRIBUTION if signals["solio"] else None,
+        }
+    except Exception as exc:
+        logger.warning("get_fpl_chip_squad failed: %s", exc)
+        return {"error": str(exc)}
 
 
 async def get_fpl_recommendation(
@@ -1640,16 +1902,9 @@ async def get_fpl_recommendation(
         # cheaper, and keeps the "no squad" path down to a single bootstrap call.
         fixtures = await fpl_client.fixtures()
 
-        history = await fpl_client.entry_history(config.FPL_TEAM_ID)
-        past = normalize_history_rows(history)
-        free_transfers = compute_free_transfers(past)
+        past, free_transfers, bank, selling_price = await _money_position(current_squad, elements)
         last_row = past[-1] if past else None
-        bank = last_row["bank"] if last_row and last_row.get("bank") is not None else 0
-
         now_cost = {eid: el["now_cost"] for eid, el in elements.items()}
-        transfer_rows = await fpl_client.transfers(config.FPL_TEAM_ID)
-        basis = cost_basis(current_squad, transfer_rows, elements)
-        selling_price = {eid: compute_selling_price(basis[eid], now_cost[eid]) for eid in current_squad}
 
         # Before this feeds a real decision, confirm the squad Robin synced is
         # the one FPL actually holds for that gameweek — refuse if not.
@@ -1708,6 +1963,21 @@ async def get_fpl_recommendation(
         for version, predictions in predictions_by_version.items():
             log_xp_predictions(conn, gw, version, logged_at, predictions)
 
+        signals = await _gather_signals(conn, data, gw)
+        candidates, gw_xp, robin_gw_xp, differential_ids = _apply_signals(
+            signals, candidates, raw_predictions, gw,
+        )
+        # Points-only horizon (no crowd bonus) — what option gains are SHOWN
+        # in. The bonus steers which option is chosen; it isn't points, so
+        # quoting it as "+54 xP" (Dec 2026 smoke test) overstated every move.
+        points_hx = {
+            c.element_id: fpl_signals.planning_horizon_xp(
+                raw_predictions[c.element_id], gw,
+                signals["solio"][c.element_id]["xp"] if c.element_id in signals["solio"] else None, 0.0,
+            )
+            for c in candidates
+        }
+
         # League-aware planning (W5): only in protect/chase — neutral, the
         # mode for most of the season, leaves every player's xP untouched.
         league_mode = await _eo_mode_for_ollie(gw)
@@ -1720,33 +1990,79 @@ async def get_fpl_recommendation(
                     for c in candidates
                 ]
 
-        solve_kwargs = dict(
+        chips_status = await get_fpl_chips(conn)
+        chip_info = chips_status.get("signal", {"play": None, "plan": ""}) if "error" not in chips_status else {"play": None, "plan": ""}
+        chip_info = dict(chip_info)
+        # Bench Boost still to play inside the horizon: value the bench more,
+        # so free transfers start building a bench worth boosting.
+        set_last_gw = _SET1_LAST_GW if active_chip_set(gw) == 1 else 38
+        bb_pending = (
+            "error" not in chips_status
+            and "bboost" in chips_status.get("remaining_current_set", [])
+            and set_last_gw - gw < _HORIZON
+        )
+        base_kwargs = dict(
             candidates=candidates, current_squad=current_squad, selling_price=selling_price,
             bank=bank, free_transfers=free_transfers,
+            bench_weight=fpl_chips.pending_bench_weight(_HORIZON) if bb_pending else BENCH_WEIGHT,
         )
+
+        def solve(**kwargs) -> SolveResult:
+            # The differential cap is a preference, not a rule of the game: if
+            # too few well-owned players fit (thin elite data, a forced
+            # preference), solve that option without it rather than fail the
+            # whole recommendation.
+            try:
+                return _solve(**kwargs, differential_ids=differential_ids,
+                              max_new_differentials=fpl_signals.MAX_NEW_DIFFERENTIALS)
+            except OptimiserInfeasible:
+                if not differential_ids:
+                    raise
+                return _solve(**kwargs)
+
+        solve_kwargs = base_kwargs
+        # Options run from hold up to every banked transfer (min 2, so one hit
+        # option is always shown) — Robin used to stop at 2, so 4-5 banked
+        # transfers could never be planned as a batch.
+        max_transfers = max(2, min(free_transfers, MAX_FREE_TRANSFERS))
+        results_by_id: dict[str, SolveResult] = {}
         try:
             # Forced preferences don't apply to hold — "do nothing" can't include a
             # not-yet-owned player by definition, and forcing a currently-owned
             # player out would make transfer_count=0 infeasible for the same
             # reason. That contradiction is exactly what the cost-of-preference
             # comparison below measures — hold isn't broken by it, it's just exempt.
-            hold = solve(**solve_kwargs, transfer_count=0)
-            single = solve(**solve_kwargs, transfer_count=1, force_in=force_in_ids, force_out=force_out_ids)
-            aggressive = solve(**solve_kwargs, transfer_count=2, force_in=force_in_ids, force_out=force_out_ids)
+            results_by_id["hold"] = solve(**solve_kwargs, transfer_count=0)
+            for n in range(1, max_transfers + 1):
+                try:
+                    results_by_id[_option_id(n)] = solve(
+                        **solve_kwargs, transfer_count=n, force_in=force_in_ids, force_out=force_out_ids,
+                    )
+                except OptimiserInfeasible:
+                    if n <= 2:
+                        raise
+                    break  # a bigger batch has no legal squad; smaller ones still stand
         except OptimiserInfeasible as exc:
             logger.error("get_fpl_recommendation: solver infeasible: %s", exc)
             return {"error": f"no legal squad found ({exc}) — check forced preferences aren't contradictory"}
 
-        hold_xp = hold.total_horizon_xp
-        results_by_id = {"hold": hold, "single": single, "aggressive": aggressive}
-        recommended_id = max(results_by_id, key=lambda k: net_value(results_by_id[k], hold_xp, biased=True))
+        hold_xp = results_by_id["hold"].total_horizon_xp
+        recommended_id = max(
+            results_by_id, key=lambda k: plan_value(results_by_id[k], hold_xp, free_transfers),
+        )
 
+        def _points(r: SolveResult) -> float:
+            bw = base_kwargs["bench_weight"]
+            return (sum(points_hx.get(e, 0.0) * (2 if e == r.captain else 1) for e in r.xi)
+                    + bw * sum(points_hx.get(e, 0.0) for e in r.squad - r.xi))
+
+        hold_points = _points(results_by_id["hold"])
         warnings = list(in_problems) + list(out_problems)
         options = []
         warned_incoming: set[int] = set()
         for opt_id, result in results_by_id.items():
             pairs = _pair_transfers(result.transfers_out, result.transfers_in, elements)
-            xp_delta = result.total_horizon_xp - hold_xp
+            xp_delta = _points(result) - hold_points
             for p in pairs:
                 flag = status_flag(elements[p["in"]])
                 if flag:
@@ -1765,11 +2081,11 @@ async def get_fpl_recommendation(
         if force_in_ids:
             try:
                 baseline_best = max(
-                    (solve(**solve_kwargs, transfer_count=n) for n in (0, 1, 2)),
-                    key=lambda r: net_value(r, hold_xp, biased=True),
+                    (solve(**solve_kwargs, transfer_count=n) for n in range(0, max_transfers + 1)),
+                    key=lambda r: plan_value(r, hold_xp, free_transfers),
                 )
-                forced_best = max(results_by_id.values(), key=lambda r: net_value(r, hold_xp, biased=True))
-                cost = max(baseline_best.total_horizon_xp - forced_best.total_horizon_xp, 0.0)
+                forced_best = max(results_by_id.values(), key=lambda r: plan_value(r, hold_xp, free_transfers))
+                cost = max(_points(baseline_best) - _points(forced_best), 0.0)
                 if cost > 0.05:
                     names = ", ".join(elements[e]["web_name"] for e in force_in_ids if e in elements)
                     warnings.append(f"Forcing {names} in costs {cost:.1f} xP over the horizon vs the unconstrained best.")
@@ -1778,7 +2094,15 @@ async def get_fpl_recommendation(
 
         recommended_result = results_by_id[recommended_id]
         candidate_by_id = {c.element_id: c for c in candidates}
-        gw_xp = {eid: by_gw.get(gw, 0.0) for eid, by_gw in raw_predictions.items()}
+        # Second stage: the solve picked the squad on 5-GW value; the XI and
+        # bench are re-picked on THIS gameweek's points (audit finding: a
+        # player blanking this week could start on the strength of later fixtures).
+        positions = {c.element_id: c.position for c in candidates}
+        lineup_xi, _bench = pick_lineup(recommended_result.squad, positions, gw_xp)
+        recommended_result = dataclasses.replace(recommended_result, xi=lineup_xi)
+        gw_candidate_by_id = {
+            eid: dataclasses.replace(c, horizon_xp=gw_xp.get(eid, 0.0)) for eid, c in candidate_by_id.items()
+        }
         starters_by_xp = sorted(recommended_result.xi, key=lambda e: -gw_xp.get(e, 0.0))
         captain_candidate_ids = set(starters_by_xp[:3])
         eo_by_element = _captain_eo_context(conn, gw, captain_candidate_ids)
@@ -1788,11 +2112,33 @@ async def get_fpl_recommendation(
             eo_by_element=eo_by_element, mode=mode, gw_xp=gw_xp,
         )
         lineup_section = _lineup_section(
-            recommended_result, current_starting, elements, teams, fixtures, gw, candidate_by_id,
+            recommended_result, current_starting, elements, teams, fixtures, gw, gw_candidate_by_id,
         )
 
-        chips_status = await get_fpl_chips(conn)
-        chip_info = chips_status.get("signal", {"play": None, "plan": ""}) if "error" not in chips_status else {"play": None, "plan": ""}
+        if bb_pending:
+            gws = [g for g in range(gw, gw + _HORIZON) if g <= set_last_gw]
+            xp_by_gw = {
+                eid: {**raw_predictions.get(eid, {}), gw: gw_xp.get(eid, 0.0)} for eid in recommended_result.squad
+            }
+            bb_plan = fpl_chips.bench_boost_plan(recommended_result.squad, positions, xp_by_gw, gws)
+            if bb_plan:
+                bb_plan["last_gw"] = set_last_gw
+                for row in bb_plan["per_gw"]:
+                    row["weak_bench_names"] = [elements[e]["web_name"] for e in row["weak_bench"]]
+                chip_info["bench_boost"] = bb_plan
+                # Play it when this week is the best left in the window — which
+                # is guaranteed by the last gameweek, so it can't expire unused.
+                if bb_plan["best_gw"] == gw and not chip_info.get("play"):
+                    chip_info["play"] = "bboost"
+
+        # A doubtful player Ollie already owns used to fail validation and kill
+        # the whole recommendation (Robin went silent instead). Now he's a
+        # warning — the lineup stage already benches him if his xP is low.
+        for eid in sorted(recommended_result.xi):
+            flag = status_flag(elements[eid])
+            if flag and eid not in warned_incoming:
+                warned_incoming.add(eid)
+                warnings.append(f"{elements[eid]['web_name']} ({flag}) is in the XI — check team news before the deadline.")
 
         expected_prices = {c.element_id: c.now_cost for c in candidates}
         outcome = validate_solve(
@@ -1803,14 +2149,35 @@ async def get_fpl_recommendation(
             logger.error("FPL recommendation failed validation, not returning it: %s", outcome.errors)
             return {"error": "recommendation failed validation, not sending: " + "; ".join(outcome.errors)}
 
+        chosen_pairs = next(o["transfers"] for o in options if o["id"] == recommended_id)
+        sources = _sources_section(
+            signals, recommended_result, chosen_pairs, elements, robin_gw_xp, captain_section["pick"],
+        )
+        if chip_info.get("bench_boost"):
+            sources["bench_boost"] = chip_info["bench_boost"]
+        log_recommendation(conn, {
+            "gw": gw,
+            "created_at": now_utc().isoformat(),
+            "recommended_id": recommended_id,
+            "transfers_json": json.dumps([{"out": p["out"], "in": p["in"]} for p in chosen_pairs]),
+            "xi_json": json.dumps(sorted(recommended_result.xi)),
+            "bench_json": json.dumps([r["element"] for r in lineup_section["bench"]]),
+            "captain": captain_section["pick"],
+            "vice": captain_section["vice"],
+            "xp_delta": next(o["xp_delta"] for o in options if o["id"] == recommended_id),
+            "sources_json": json.dumps(sources),
+        })
+
         return {
             "gameweek": gw,
             "deadline_local": format_deadline_london(tgw["deadline_utc"]),
             "recommended": recommended_id,
+            "free_transfers": free_transfers,
             "options": options,
             "lineup": lineup_section,
             "captain": captain_section,
             "chip": chip_info,
+            "sources": sources,
             "warnings": warnings,
         }
     except Exception as exc:
@@ -1941,7 +2308,7 @@ TOOL_SCHEMAS: list[dict] = [
             "description": (
                 "Get FPL chip status: which of Wildcard/Free Hit/Triple Captain/Bench Boost "
                 "have been used in the current chip set, which remain, days left before the "
-                "first set expires (GW19 deadline, 2 Jan 2027), and a 'signal' block with a "
+                "first set expires (GW19 deadline, Fri 1 Jan 2027 18:30), and a 'signal' block with a "
                 "rule-based play-this-week flag plus the doctrine plan for remaining chips. "
                 "Use for '/fpl chips', 'what chips do I have left', or 'when should I use my "
                 "chips' — this already covers that question, no need to also call "
@@ -1968,6 +2335,27 @@ TOOL_SCHEMAS: list[dict] = [
                         "description": "How many gameweeks ahead to check, starting from the next deadline. Defaults to 8.",
                     },
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_fpl_chip_squad",
+            "description": (
+                "Build the best Wildcard or Free Hit squad for the coming gameweek with the "
+                "same solver as the weekly recommendation (Robin's xP, Solio projections, the "
+                "elite crowd). Use for 'build me a wildcard team', 'what free hit team should "
+                "I play', or before any chip squad decision — never build a chip squad from "
+                "your own football knowledge. Relay `transfers`, `xi`, `bench`, `captain` and "
+                "`projected_gain_vs_current` exactly as returned; never add players."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "chip": {"type": "string", "enum": ["wildcard", "freehit"]},
+                },
+                "required": ["chip"],
             },
         },
     },

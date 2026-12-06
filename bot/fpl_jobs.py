@@ -20,7 +20,7 @@ import re
 from telegram.ext import Application
 
 import config
-from services import fpl_client
+from services import fpl_client, fpl_elite
 from services.openrouter import complete
 from services.fpl_optimiser import verify_squad_value
 from storage.db import get_connection
@@ -28,6 +28,8 @@ from storage.models import (
     get_active_rivals,
     get_all_gameweeks,
     get_all_rivals,
+    get_gameweek,
+    get_latest_recommendation,
     get_latest_snapshot,
     get_my_history,
     get_unreviewed_finished_gameweeks,
@@ -57,6 +59,7 @@ from tools.fpl import (
     get_fpl_squad,
     now_utc,
     owned_element_ids,
+    reconcile_with_recommendation,
     status_flag,
     sync_gameweeks_from_bootstrap,
     target_gameweek,
@@ -69,6 +72,8 @@ _TZ = config.TZ
 _UID = config.TELEGRAM_ALLOWED_USER_ID
 _TICK_INTERVAL_SEC = 300
 _CHIP_NAMES = {"wildcard": "Wildcard", "freehit": "Free Hit", "3xc": "Triple Captain", "bboost": "Bench Boost"}
+_SET1_LAST_GW = 19
+_MONEY_CHECK_FRESH = datetime.timedelta(days=2)
 
 
 def main_briefing_trigger(deadline_utc: datetime.datetime) -> datetime.datetime:
@@ -215,6 +220,8 @@ async def _send_t24_recommendation(context, conn, rec: dict) -> None:
         f"Recommended: {chosen['label']}",
         chosen["rationale"],
     ]
+    if rec.get("free_transfers") is not None:
+        lines.append(f"Free transfers available: {rec['free_transfers']}")
 
     others = [o for o in rec["options"] if o["id"] != rec["recommended"]]
     if others:
@@ -256,6 +263,9 @@ async def _send_t24_recommendation(context, conn, rec: dict) -> None:
     if chip["play"]:
         chip_line += f" — play {_CHIP_NAMES.get(chip['play'], chip['play'])} this week"
     lines += ["", chip_line]
+    lines += _bench_boost_lines(chip.get("bench_boost"))
+
+    lines += _sources_lines(rec.get("sources"))
 
     if rec["warnings"]:
         lines.append("")
@@ -272,6 +282,58 @@ async def _send_t24_recommendation(context, conn, rec: dict) -> None:
         logger.warning("FPL T-24h: calendar check failed: %s", exc)
 
     await send_formatted(context.bot, _UID, "\n".join(lines))
+
+
+def _bench_boost_lines(plan: dict | None) -> list[str]:
+    """Projected bench points per week to the end of the chip window, the best
+    week, and which bench players would waste it."""
+    if not plan:
+        return []
+    window = " · ".join(f"GW{r['gw']} {r['bench_xp']}" for r in plan["per_gw"])
+    lines = [f"Bench Boost (expires GW{plan['last_gw']}): bench xP {window} — best GW{plan['best_gw']}."]
+    best = next(r for r in plan["per_gw"] if r["gw"] == plan["best_gw"])
+    if best.get("weak_bench_names"):
+        lines.append(
+            f"Weak bench for GW{plan['best_gw']}: {', '.join(best['weak_bench_names'])} — "
+            "worth upgrading with free transfers before playing it."
+        )
+    return lines
+
+
+def _sources_lines(sources: dict | None) -> list[str]:
+    """What the elite crowd and Solio say about this recommendation — so a
+    disagreement is visible rather than buried in one blended number."""
+    if not sources:
+        return []
+    lines = ["", "Sources:"]
+    if sources.get("elite_gw"):
+        xi_pct = sources.get("xi_elite_ownership_pct")
+        lines.append(
+            f"- Elite crowd (GW{sources['elite_gw']}, {sources['elite_sample']} top managers): "
+            f"your XI's ownership sum {xi_pct}% (elite teams sit around 600%)"
+        )
+    else:
+        lines.append("- Elite crowd: not synced yet")
+    for p in sources.get("incoming", []):
+        bits = []
+        if p.get("elite_own_pct") is not None:
+            change = p.get("elite_change_pct")
+            bits.append(f"elite {p['elite_own_pct']}%" + (f" ({change:+d})" if change else ""))
+        if p.get("solio_xp") is not None:
+            bits.append(f"Solio {p['solio_xp']}")
+        bits.append(f"Robin {p['robin_xp']}")
+        lines.append(f"- {p['name']}: " + ", ".join(bits))
+    cc = sources.get("captain_check", {})
+    if cc.get("solio") or cc.get("elite_last_gw"):
+        parts = [f"Robin {cc.get('robin')}"]
+        if cc.get("solio"):
+            parts.append(f"Solio {cc['solio']}")
+        if cc.get("elite_last_gw"):
+            parts.append(f"elite last week {cc['elite_last_gw']}")
+        lines.append("- Captain: " + ", ".join(parts))
+    if sources.get("attribution"):
+        lines.append(f"Projections partly from {sources['attribution']}.")
+    return lines
 
 
 async def _send_t24_status_fallback(context, conn) -> None:
@@ -436,6 +498,22 @@ async def _send_review(context, conn, gw: int) -> None:
     except Exception as exc:
         logger.warning("FPL GW review: differential report failed for GW%d: %s", gw, exc)
 
+    try:
+        rec = await reconcile_with_recommendation(conn, gw)
+        if rec:
+            data = await fpl_client.bootstrap()
+            elements = element_index(data)
+            capt = elements.get(rec["captain_recommended"], {}).get("web_name", "?")
+            lines += [
+                "",
+                f"You vs Robin: {rec['transfers_followed']}/{rec['transfers_recommended']} recommended "
+                f"transfers made; captain {'as recommended' if rec['captain_followed'] else f'differed (Robin: {capt})'}. "
+                f"Robin's XI would have scored {rec['robin_xi_points']} vs your {rec['your_points']} "
+                "(before auto-subs and hits).",
+            ]
+    except Exception as exc:
+        logger.warning("FPL GW review: recommendation reconciliation failed for GW%d: %s", gw, exc)
+
     await send_formatted(context.bot, _UID, "\n".join(lines))
 
 
@@ -485,7 +563,13 @@ async def _sync_passed_deadlines(conn, data: dict) -> None:
 
         reported_value = eh.get("value")
         bank = eh.get("bank")
-        if reported_value is not None and bank is not None:
+        # FPL records `value` at the deadline; the check compares it with
+        # today's prices. Right after a deadline they agree unless the sync is
+        # wrong. A backfill of an older gameweek (fresh DB) always differs by
+        # weeks of price moves, so it would only add false alarms (seen in
+        # the Dec 2026 smoke test: every GW1-13 backfill tripped it).
+        fresh = now - fpl_client.parse_utc(gw_row["deadline_utc"]) < _MONEY_CHECK_FRESH
+        if fresh and reported_value is not None and bank is not None:
             squad_ids = {r["element_id"] for r in rows}
             try:
                 now_cost = {eid: elements[eid]["now_cost"] for eid in squad_ids if eid in elements}
@@ -502,6 +586,29 @@ async def _sync_passed_deadlines(conn, data: dict) -> None:
                 logger.warning("FPL money sanity check errored for GW%d, skipping: %s", gw, exc)
 
     await _sync_rivals(conn)
+    await _sync_elite(conn)
+
+
+async def _sync_elite(conn) -> None:
+    """Elite-crowd picks (services/fpl_elite.py) for the two most recent passed
+    deadlines — two, because momentum needs this week and last. Capped calls
+    per tick, so a fresh gameweek fills in over a few ticks. Never raises: the
+    elite signal is an input to recommendations, not worth failing the tick over."""
+    try:
+        if not await fpl_elite.ensure_sample(conn, now_utc().isoformat()):
+            return
+        now = now_utc()
+        passed = sorted(
+            (g["gw"] for g in get_all_gameweeks(conn) if fpl_client.parse_utc(g["deadline_utc"]) < now),
+            reverse=True,
+        )[:2]
+        budget = fpl_elite.MAX_CALLS_PER_TICK
+        for gw in passed:
+            if budget <= 0:
+                break
+            budget -= await fpl_elite.sync_gw(conn, gw, max_calls=budget)
+    except Exception as exc:
+        logger.warning("FPL elite sync failed, will retry next tick: %s", exc)
 
 
 def _upsert_my_history_from_picks(conn, gw: int, picks_data: dict) -> None:
@@ -727,9 +834,16 @@ async def _fpl_weekly_chip_status(context) -> None:
         remaining = ", ".join(_CHIP_NAMES[c] for c in chips["remaining_current_set"]) or "none"
         lines = [f"FPL chip status (set {chips['active_set']}): {remaining} remaining."]
         if chips.get("days_to_set1_expiry") is not None:
-            lines.append(f"{chips['days_to_set1_expiry']} days until the set 1 deadline (GW19, 2 Jan 2027).")
+            gw19 = get_gameweek(conn, _SET1_LAST_GW)
+            when = f", {format_deadline_london(gw19['deadline_utc'])}" if gw19 else ""
+            lines.append(f"{chips['days_to_set1_expiry']} days until the set 1 deadline (GW{_SET1_LAST_GW}{when}).")
         if chips.get("escalate"):
             lines.append("Unused first-half chips — use them or lose them at the GW19 deadline.")
+        tgw = target_gameweek(conn)
+        latest = get_latest_recommendation(conn, tgw["gw"] - 1) if tgw else None
+        if "bboost" in chips["remaining_current_set"] and latest:
+            plan = json.loads(latest.get("sources_json") or "{}").get("bench_boost")
+            lines += _bench_boost_lines(plan)
 
         await send_formatted(context.bot, _UID, "\n".join(lines))
     finally:

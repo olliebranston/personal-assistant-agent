@@ -23,6 +23,7 @@ from storage.models import (
     MY_HISTORY_DDL,
     MY_PICKS_DDL,
     NOTIFICATIONS_SENT_DDL,
+    FPL_SIGNAL_DDLS,
     RIVAL_HISTORY_DDL,
     RIVAL_PICKS_DDL,
     RIVALS_DDL,
@@ -55,6 +56,8 @@ def _make_conn() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     for ddl in (GAMEWEEK_DDL, MY_PICKS_DDL, MY_HISTORY_DDL, NOTIFICATIONS_SENT_DDL,
                 RIVALS_DDL, RIVAL_PICKS_DDL, RIVAL_HISTORY_DDL):
+        conn.execute(ddl)
+    for ddl in FPL_SIGNAL_DDLS:
         conn.execute(ddl)
     conn.commit()
     return conn

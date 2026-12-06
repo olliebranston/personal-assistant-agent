@@ -208,6 +208,13 @@ async def league(league_id: int) -> dict:
     return resp.json()
 
 
+async def league_page(league_id: int, page: int) -> dict:
+    """leagues-classic/{id}/standings/?page_standings={page} — one 50-entry page.
+    Used on the Overall league (id 314) to sample high-ranked managers."""
+    resp = await _get(f"leagues-classic/{league_id}/standings/", params={"page_standings": page})
+    return resp.json()
+
+
 async def live(gw: int) -> dict[int, int]:
     """event/{gw}/live/ — actual points scored by every player in one gameweek.
 

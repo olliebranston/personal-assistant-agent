@@ -17,6 +17,7 @@ from storage.models import (
     NOTIFICATIONS_SENT_DDL,
     PLAYER_SNAPSHOT_DDL,
     PREFERENCE_DDL,
+    FPL_SIGNAL_DDLS,
     RIVAL_HISTORY_DDL,
     RIVAL_PICKS_DDL,
     RIVALS_DDL,
@@ -40,6 +41,8 @@ def _make_conn() -> sqlite3.Connection:
         NOTIFICATIONS_SENT_DDL, ACKNOWLEDGEMENTS_DDL, XP_PREDICTION_DDL,
         PREFERENCE_DDL, GAMEWEEK_SHAPE_DDL, RIVALS_DDL, RIVAL_PICKS_DDL, RIVAL_HISTORY_DDL,
     ):
+        conn.execute(ddl)
+    for ddl in FPL_SIGNAL_DDLS:
         conn.execute(ddl)
     conn.commit()
     return conn
@@ -649,7 +652,8 @@ async def test_get_fpl_recommendation_returns_the_output_contract_shape(_wired):
     result = await get_fpl_recommendation(conn)
 
     assert set(result.keys()) == {
-        "gameweek", "deadline_local", "recommended", "options", "lineup", "captain", "chip", "warnings",
+        "gameweek", "deadline_local", "recommended", "free_transfers", "options", "lineup", "captain",
+        "chip", "sources", "warnings",
     }
     assert result["recommended"] in {"hold", "single", "aggressive"}
     option_ids = {o["id"] for o in result["options"]}

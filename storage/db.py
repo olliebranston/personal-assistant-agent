@@ -5,7 +5,10 @@ from pathlib import Path
 
 from storage.models import (
     ACKNOWLEDGEMENTS_DDL,
+    ELITE_ENTRIES_DDL,
+    ELITE_PICKS_DDL,
     EXERCISE_SET_DDL,
+    EXTERNAL_PROJECTION_DDL,
     FOOD_LOG_DDL,
     GAMEWEEK_DDL,
     GAMEWEEK_SHAPE_DDL,
@@ -16,6 +19,7 @@ from storage.models import (
     NOTIFICATIONS_SENT_DDL,
     PLAYER_SNAPSHOT_DDL,
     PREFERENCE_DDL,
+    RECOMMENDATION_DDL,
     RIVAL_HISTORY_DDL,
     RIVAL_PICKS_DDL,
     RIVALS_DDL,
@@ -65,6 +69,10 @@ def init_db() -> None:
     conn.execute(RIVALS_DDL)
     conn.execute(RIVAL_PICKS_DDL)
     conn.execute(RIVAL_HISTORY_DDL)
+    conn.execute(ELITE_ENTRIES_DDL)
+    conn.execute(ELITE_PICKS_DDL)
+    conn.execute(EXTERNAL_PROJECTION_DDL)
+    conn.execute(RECOMMENDATION_DDL)
     conn.commit()
     migrate_food_logs(conn)
     migrate_my_history(conn)

@@ -1,73 +1,72 @@
 # FPL module — status and handover
 
-**Last updated:** 1 Sept 2026, after GW2. Read this first in any new session.
+**Last updated:** 6 Dec 2026, after GW14 (Dec 2026 rebuild). Read this first in any new session.
 
-Companion docs: `FPL-CONTEXT.md` (strategy doctrine, config, league), and
-`docs/history/PHASE1-BRIEF.md`/`PHASE2-BRIEF.md`/`PHASE3-BRIEF.md`.
-(`GW3-ACTIONS.md`, referenced by an earlier version of this doc, was never
-created — the diagnostic commands it would have held are in
-`PHASE3-BRIEF.md`'s Step 0.)
+Companion docs: `FPL-CONTEXT.md` (strategy doctrine, config, league) and
+`docs/history/PHASE1-BRIEF.md`/`PHASE2-BRIEF.md`/`PHASE3-BRIEF.md` (build history).
 
 ---
 
-## Season position
+## Season position (GW14)
 
-Team 6748844 "Reece lightning". League 1342398 "FPL Rugby league", 8 managers.
+Team 6748844 "Reece lightning", league 1342398 "FPL Rugby league", 8 managers.
 
-| GW | Points | Bench | Notes |
-|---|---|---|---|
-| 1 | 53 | 8 | GW average 50 |
-| 2 | 77 | 14 | GW average 79 |
-| **Total** | **130** | **22 wasted** | Overall rank ~4.4m |
+- **8th of 8: 729 points.** 7th has 769; the leader has 910 (overall rank ~30k).
+- Globally Ollie is about average: rank 4.63m of 11.4m. The league is unusually strong.
+- **Target:** a top 20–25% overall pace. At GW14 the top 25% had 778 points and the top 20% had 792.
 
-**8th of 8.** Leader Angus Robinson on 198. But Ollie is within a point of the
-combined gameweek average (129) — the league is running hot, he hasn't collapsed.
+## What went wrong in GW1–14 (post-mortem, 6 Dec)
 
-**Diagnosis of the gap:** roughly 40 of the 68 points are captaincy and bench
-selection, not squad quality. GW2: he owned both B. Fernandes (23 pts, hat-trick)
-and Haaland (13), captained Haaland; the two rivals above him captained Fernandes.
-A 20-point swing on the armband alone. Mukiele scored 9 from his bench.
+1. **The GW6 Wildcard and the GW12 Free Hit were built by hand in Claude chat, not by Robin.**
+   - GW6–11 lost 68 points against the league median.
+   - The Free Hit scored 49; the team it replaced would have scored 53.
+2. **Transfers against the elite crowd lost points.** Ollie's moves were checked against an 80-manager elite sample:
 
-**No chips used by anyone** — including the league leader, whose 127 was a
-captained hat-trick, not a Bench Boost. Ollie has all 8 chips and 2 free transfers.
+   | Moves | Count | Average over the next 5 GWs |
+   |---|---|---|
+   | WITH the elite | 12 | +8.1 points |
+   | AGAINST the elite | 4 | −14.0 points |
 
-## Known problems
+   The worst was Konsa → Diop: −36.
+3. **Robin's recommendations refused to run from about GW3 to GW9** (the money-check bug, fixed 22 Oct). Recommendations were never logged, so "did following Robin help?" couldn't be answered.
+4. **Bench Boost was still unused at GW14**, with a dead bench.
 
-1. **RESOLVED (22 Oct 2026 audit):** the FPL module has been live since 1 Sept
-   12:05 — 9 jobs registered, T-24h/review messages sent every gameweek since
-   (`notifications_sent`), VM on the latest commit. Original note kept below.
-   *The Telegram module may not be running on the Oracle deployment.* This
-   was the diagnosis as of the start of this session (1 Sept 2026) — no
-   messages received, FPL questions answered with generic LLM waffle instead
-   of tool calls, suspected cause: the code was built locally and never
-   deployed. This is a live-server question this repo alone can't answer —
-   run `PHASE3-BRIEF.md`'s Step 0 diagnostic commands on the Oracle box to
-   check, don't assume either way from the code.
-2. **(as of the same starting point) The squad had never been changed** —
-   same XI, bench order and captain since GW1, the actual failure mode the
-   whole system was built to prevent, downstream of problem 1 if it's real.
-3. `cost_change_start` sign convention still unverified in anger — 17 players
-   had moved price by GW2, so `verify_squad_value()` will catch it if wrong.
-   Check logs once the deployment question above is settled.
+## The Dec 2026 rebuild
 
-## Next session
+Principle: Robin is the place that combines sources, not an oracle.
 
-- Did the deployment fix work? Did T−24h fire? (Still needs verifying against
-  the live server — not resolvable from the repo.)
-- GW4 review and transfer call.
-- **Phase 3 (mini-league EO) is now shipped** (commits `92746f4` "Step 1/2 —
-  surface lineup/bench and upgrade captaincy", `eccc66e` "Step 3 — retime
-  main briefing to Thursday evening", `7e0ba7e` "Step 4 — the mini-league
-  engine"; `services/fpl_league.py` has `league_eo`/`my_differentials`/
-  `league_template_holes`) — it would have caught the GW2 captaincy error,
-  since it compares against rivals' actual picks. Confirm it's actually
-  wired into a live briefing once problem 1 above is resolved.
+| Area | Where | What it does |
+|---|---|---|
+| Elite crowd | `services/fpl_elite.py` | Fixed sample of ~100 managers (Overall league pages 1 and 200). Synced after each deadline, capped per tick. Gives ownership, momentum and captaincy. |
+| Solio projections | `services/fpl_external.py` | Agent-allowed public feed. Top ~30 players only, refreshed at most every 4 hours. Never fatal. |
+| Signal blend | `services/fpl_signals.py` | Robin v1 xP, with Solio blended in for this GW, plus a crowd bonus. All weights are in one place. |
+| Transfer options | `tools/fpl.py` | Options from hold up to every banked free transfer (`t3`/`t4`/`t5`). Chosen on `plan_value`: a banked FT is worth 1.5 xP, and the first move at the 5-FT cap is free. |
+| Differential cap | `tools/fpl.py` | At most 1 new buy under 10% elite ownership. If no legal squad fits under the cap, Robin relaxes it rather than failing. |
+| Lineup | `tools/fpl.py` | XI, bench and captain re-picked on this-GW xP after the 5-GW squad solve. |
+| Flagged players | `tools/fpl.py` | A doubtful player Ollie owns now gives a warning instead of blocking the whole recommendation. |
+| Recommendation log | `recommendations` table | Every recommendation is logged. The GW review prints "You vs Robin": transfers followed, captain, and what Robin's XI would have scored. |
+| Bench Boost | `services/fpl_chips.py` | Plans the week with the best bench xP to the end of the chip window. Values the bench more while the chip is pending. Says "play this week" when this week is the best left, which guarantees it's used by the last week. |
+| Chip squads | `get_fpl_chip_squad` tool | Wildcard and Free Hit squads from the same solver. |
+| Backtest | `services/fpl_backtest.py` + `scripts/fpl_backtest.py` | Ranks buys by each signal before each deadline and scores them on the next 3 GWs. |
+
+**First backtest (6 Dec, deadlines GW3–11):**
+- Production weights beat form-only picks in 8 of 9 weeks, by +0.35 points per pick.
+- Most of the gain comes from the pre-deadline field momentum.
+- A weight sweep favoured heavier crowd weights (best +0.78), but only on 9 weeks of data with a cruder base model. **Weights were not retuned. Re-run after GW17** (`.venv/Scripts/python scripts/fpl_backtest.py <cache_dir>`).
+
+## Open items
+
+- **Live check on the next Thursday briefing:**
+  - the Sources block appears
+  - the elite sample has synced (check `elite_picks`)
+  - the Solio line appears
+- **Season-long "You vs Robin" scorecard:** Sprint 3 in the Dec 2026 plan.
+- **Set-2 chip plan:** Sprint 3. Blank and double gameweeks (GW25–37) are known from `services/fpl_calendar.py`.
+- **League chase mode** (`services/fpl_league.py:81-97`): currently only active with fewer than 10 GWs left.
 
 ## Standing reminders
 
-- First-set chips expire at the **GW19 deadline, 13:30 GMT, 2 Jan 2027**. No
-  blanks or doubles before then. Wildcard GW5–9, Bench Boost straight after.
-- **GW33 (Sat 24 Apr 2027) collides with the FA Cup semi-finals** — second-set
-  Free Hit target; doubles follow across GW34–37.
-- The default recommendation is often "roll the transfer." That remains true.
+- **The GW19 deadline (set-1 expiry) is Fri 1 Jan 2027, 18:30 GMT.** Earlier docs said 2 Jan; that was wrong.
+- **GW33 (Sat 24 Apr 2027) collides with the FA Cup semi-finals.** It's the second-set Free Hit target, with doubles across GW34–37.
+- Never build a chip squad by hand; use `get_fpl_chip_squad`.
 - Captaincy is the single biggest lever. Revisit it every week, not once a season.

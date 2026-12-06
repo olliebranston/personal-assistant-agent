@@ -22,6 +22,7 @@ from storage.models import (
     MY_PICKS_DDL,
     NOTIFICATIONS_SENT_DDL,
     PLAYER_SNAPSHOT_DDL,
+    FPL_SIGNAL_DDLS,
     RIVAL_HISTORY_DDL,
     RIVAL_PICKS_DDL,
     RIVALS_DDL,
@@ -58,6 +59,8 @@ def _make_conn() -> sqlite3.Connection:
         GAMEWEEK_DDL, MY_PICKS_DDL, MY_HISTORY_DDL, PLAYER_SNAPSHOT_DDL, NOTIFICATIONS_SENT_DDL,
         ACKNOWLEDGEMENTS_DDL, RIVALS_DDL, RIVAL_PICKS_DDL, RIVAL_HISTORY_DDL,
     ):
+        conn.execute(ddl)
+    for ddl in FPL_SIGNAL_DDLS:
         conn.execute(ddl)
     conn.commit()
     return conn
@@ -326,6 +329,29 @@ async def test_money_sanity_check_silent_when_values_agree(_wired, caplog):
         await fpl_jobs._fpl_tick(_FakeContext(_FakeBot()))
 
     assert not any("money sanity check failed" in r.message for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_money_sanity_check_skips_backfilled_old_gameweeks(_wired, caplog):
+    """FPL records `value` at the deadline; a backfill weeks later always
+    differs by the price moves since — not a sync bug, so no false alarm."""
+    conn, state = _wired
+    old_deadline = _iso(fpl_jobs.now_utc() - timedelta(days=10))
+    state["bootstrap"] = _bootstrap(old_deadline)
+    state["picks"][1] = {
+        "picks": [{"element": 100, "position": 1, "multiplier": 2, "is_captain": True, "is_vice_captain": False}],
+        "entry_history": {
+            "points": 70, "total_points": 70, "overall_rank": 90000,
+            "bank": 5, "value": 500, "event_transfers": 0, "event_transfers_cost": 0,
+        },
+        "active_chip": None,
+    }
+
+    with caplog.at_level("ERROR"):
+        await fpl_jobs._fpl_tick(_FakeContext(_FakeBot()))
+
+    assert not any("money sanity check failed" in r.message for r in caplog.records)
+    assert len(get_my_picks(conn, 1)) == 1
 
 
 @pytest.mark.asyncio

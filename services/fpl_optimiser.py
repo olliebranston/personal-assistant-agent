@@ -23,6 +23,7 @@ crude, per the brief's own instruction.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 
 import pulp
@@ -40,6 +41,13 @@ HIT_COST_PER_TRANSFER = 4
 # (services/fpl_optimiser.select_recommended) — not inside the solve itself,
 # since each option solve is for a *fixed* transfer count.
 RECOMMENDATION_BIAS_PER_HIT = 2.0
+# What one banked free transfer is worth when choosing between plans — FPL
+# Review's "FT value" idea. Without it, any +0.1 xP single transfer beat
+# rolling, and a fifth banked transfer (worthless: the cap is 5) counted the
+# same as a first. Unvalidated prior; scripts/fpl_backtest.py is where it
+# gets checked.
+FREE_TRANSFER_VALUE = 1.5
+MAX_FREE_TRANSFERS = 5
 
 
 class OptimiserInfeasible(Exception):
@@ -120,6 +128,9 @@ def solve(
     force_out: set[int] = frozenset(),
     min_club: dict[int, int] | None = None,
     hit_cost_per_transfer: int = HIT_COST_PER_TRANSFER,
+    differential_ids: set[int] = frozenset(),
+    max_new_differentials: int | None = None,
+    bench_weight: float = BENCH_WEIGHT,
 ) -> SolveResult:
     """Solve for the best 15/XI/captain.
 
@@ -128,6 +139,12 @@ def solve(
     cash in the bank (tenths), `selling_price` must cover every current
     squad member, and `transfer_count`, if given, forces exactly that many
     transfers (used to solve the hold/single/aggressive option tiers).
+
+    differential_ids / max_new_differentials: cap how many *newly bought*
+    players can come from `differential_ids` (players the elite crowd barely
+    owns). Applies to purchases only, so an already-owned differential never
+    makes holding infeasible. The GW1-14 post-mortem's 4 against-the-crowd
+    buys averaged -14 points over 5 GWs each.
     """
     selling_price = selling_price or {}
     min_club = min_club or {}
@@ -148,7 +165,7 @@ def solve(
     cp = pulp.LpVariable.dicts("capt", idx, cat="Binary")  # captain
 
     prob += pulp.lpSum(
-        candidates[i].horizon_xp * (st[i] + cp[i] + BENCH_WEIGHT * (sq[i] - st[i]))
+        candidates[i].horizon_xp * (st[i] + cp[i] + bench_weight * (sq[i] - st[i]))
         for i in idx
     )
 
@@ -198,6 +215,12 @@ def solve(
     for team, n in min_club.items():
         prob += pulp.lpSum(sq[i] for i in idx if candidates[i].team_id == team) >= n
 
+    if max_new_differentials is not None and differential_ids:
+        prob += pulp.lpSum(
+            sq[i] for i in new_candidate_idx
+            if candidates[i].element_id in differential_ids and candidates[i].element_id not in force_in
+        ) <= max_new_differentials
+
     prob.solve(pulp.PULP_CBC_CMD(msg=0))
     if pulp.LpStatus[prob.status] != "Optimal":
         raise OptimiserInfeasible(pulp.LpStatus[prob.status])
@@ -218,7 +241,7 @@ def solve(
 
     total_xp = sum(
         candidates[by_id[e]].horizon_xp * (2 if e == captain else 1) for e in xi
-    ) + BENCH_WEIGHT * sum(candidates[by_id[e]].horizon_xp for e in squad - xi)
+    ) + bench_weight * sum(candidates[by_id[e]].horizon_xp for e in squad - xi)
 
     return SolveResult(
         squad=squad,
@@ -231,6 +254,59 @@ def solve(
         objective=pulp.value(prob.objective),
         total_horizon_xp=total_xp,
     )
+
+
+def free_transfers_next_week(free_transfers: int, transfers_made: int) -> int:
+    """FTs left after this week's moves, plus next week's +1, capped at 5.
+    At the cap, the first transfer this week costs nothing — the roll would be
+    wasted anyway."""
+    return min(MAX_FREE_TRANSFERS, max(free_transfers - transfers_made, 0) + 1)
+
+
+def plan_value(result: SolveResult, hold_horizon_xp: float, free_transfers: int,
+               ft_value: float = FREE_TRANSFER_VALUE) -> float:
+    """net_value (biased) plus the option value of the free transfers the plan
+    leaves banked — what `recommended` is chosen on. Hold banks one more
+    transfer (unless capped), so a move has to beat rolling by ~1.5 xP."""
+    banked = free_transfers_next_week(free_transfers, len(result.transfers_out))
+    return net_value(result, hold_horizon_xp, biased=True) + ft_value * banked
+
+
+def pick_lineup(
+    squad: set[int], positions: dict[int, str], gw_xp: dict[int, float],
+) -> tuple[set[int], list[int]]:
+    """Best legal XI for THIS gameweek from a fixed 15, plus bench order.
+
+    The squad solve plans on 5-GW xP, which could start a player who blanks
+    this week because his next four fixtures are good (audit finding). This
+    second stage re-picks the XI on this-GW xP only. 286 combinations at
+    most — brute force is simpler and exact.
+
+    Returns (xi, bench) with bench = outfield by this-GW xP, then the GK.
+    """
+    def xp(e: int) -> float:
+        return gw_xp.get(e, 0.0)
+
+    gks = sorted((e for e in squad if positions[e] == "GK"), key=lambda e: -xp(e))
+    outfield = [e for e in squad if positions[e] != "GK"]
+
+    best_xi: tuple[int, ...] | None = None
+    best_score = float("-inf")
+    for combo in itertools.combinations(outfield, 10):
+        counts = {p: 0 for p in ("DEF", "MID", "FWD")}
+        for e in combo:
+            counts[positions[e]] += 1
+        if not all(XI_MIN[p] <= counts[p] <= XI_MAX[p] for p in counts):
+            continue
+        score = sum(xp(e) for e in combo)
+        if score > best_score + 1e-9:
+            best_xi, best_score = combo, score
+    if best_xi is None or not gks:
+        raise OptimiserInfeasible("no legal XI in squad")
+
+    xi = set(best_xi) | {gks[0]}
+    bench = sorted((e for e in outfield if e not in xi), key=lambda e: -xp(e)) + gks[1:]
+    return xi, bench
 
 
 def net_value(result: SolveResult, hold_horizon_xp: float, biased: bool = False) -> float:

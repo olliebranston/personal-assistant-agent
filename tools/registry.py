@@ -199,6 +199,7 @@ def build_tool_registry(
         "get_fpl_chips": functools.partial(fpl.get_fpl_chips, conn),
         "get_fpl_calendar": functools.partial(fpl.get_fpl_calendar, conn),
         "get_fpl_recommendation": functools.partial(fpl.get_fpl_recommendation, conn),
+        "get_fpl_chip_squad": functools.partial(fpl.get_fpl_chip_squad, conn),
         "fpl_acknowledge": functools.partial(fpl.fpl_acknowledge, conn),
     }
 

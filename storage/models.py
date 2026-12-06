@@ -1110,3 +1110,148 @@ def upsert_gameweek_shape(conn: sqlite3.Connection, gw: int, fixture_count: int,
 def get_gameweek_shape(conn: sqlite3.Connection, gw: int) -> dict | None:
     row = conn.execute("SELECT * FROM gameweek_shapes WHERE gw = ?", (gw,)).fetchone()
     return dict(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# FPL DDL — Dec 2026 rebuild: elite crowd, external projections, rec log
+# (the GW1-14 post-mortem: moves WITH the elite crowd averaged +8.1 pts over
+# 5 GWs, moves AGAINST it -14.0; and Robin's advice was never recorded, so
+# "did following Robin help" couldn't be answered)
+# ---------------------------------------------------------------------------
+
+# A fixed sample of high-ranked managers from the Overall league (id 314),
+# drawn once and reused, so week-to-week ownership changes are real moves
+# rather than a change in who's being sampled.
+ELITE_ENTRIES_DDL = """
+CREATE TABLE IF NOT EXISTS elite_entries (
+    entry_id     INTEGER PRIMARY KEY,
+    source_page  INTEGER NOT NULL,
+    sampled_at   TEXT NOT NULL
+)
+"""
+
+ELITE_PICKS_DDL = """
+CREATE TABLE IF NOT EXISTS elite_picks (
+    gw           INTEGER NOT NULL,
+    entry_id     INTEGER NOT NULL,
+    element_id   INTEGER NOT NULL,
+    multiplier   INTEGER NOT NULL,
+    is_captain   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (gw, entry_id, element_id)
+)
+"""
+
+EXTERNAL_PROJECTION_DDL = """
+CREATE TABLE IF NOT EXISTS external_projections (
+    gw           INTEGER NOT NULL,
+    source       TEXT NOT NULL,      -- 'solio'
+    element_id   INTEGER NOT NULL,
+    xp           REAL,               -- this-GW projected points
+    captain_xp   REAL,               -- only for the source's captain shortlist
+    fetched_at   TEXT NOT NULL,
+    PRIMARY KEY (gw, source, element_id)
+)
+"""
+
+RECOMMENDATION_DDL = """
+CREATE TABLE IF NOT EXISTS recommendations (
+    gw             INTEGER NOT NULL,
+    created_at     TEXT NOT NULL,
+    recommended_id TEXT NOT NULL,
+    transfers_json TEXT NOT NULL,   -- [{"out": id, "in": id}, ...]
+    xi_json        TEXT NOT NULL,
+    bench_json     TEXT NOT NULL,   -- bench order, outfield first then GK
+    captain        INTEGER,
+    vice           INTEGER,
+    xp_delta       REAL,
+    sources_json   TEXT,
+    PRIMARY KEY (gw, created_at)
+)
+"""
+
+
+FPL_SIGNAL_DDLS = (ELITE_ENTRIES_DDL, ELITE_PICKS_DDL, EXTERNAL_PROJECTION_DDL, RECOMMENDATION_DDL)
+
+
+# ---------------------------------------------------------------------------
+# FPL CRUD — Dec 2026 rebuild
+# ---------------------------------------------------------------------------
+
+
+def get_elite_entries(conn: sqlite3.Connection) -> list[int]:
+    rows = conn.execute("SELECT entry_id FROM elite_entries ORDER BY source_page, entry_id").fetchall()
+    return [r["entry_id"] for r in rows]
+
+
+def add_elite_entries(conn: sqlite3.Connection, rows: list[dict]) -> None:
+    """Each row: {entry_id, source_page, sampled_at}. Existing entries are kept."""
+    conn.executemany(
+        """INSERT OR IGNORE INTO elite_entries (entry_id, source_page, sampled_at)
+           VALUES (:entry_id, :source_page, :sampled_at)""",
+        rows,
+    )
+    conn.commit()
+
+
+def replace_elite_picks(conn: sqlite3.Connection, gw: int, entry_id: int, rows: list[dict]) -> None:
+    """Each row: {element_id, multiplier, is_captain}."""
+    conn.execute("DELETE FROM elite_picks WHERE gw = ? AND entry_id = ?", (gw, entry_id))
+    conn.executemany(
+        """INSERT INTO elite_picks (gw, entry_id, element_id, multiplier, is_captain)
+           VALUES (:gw, :entry_id, :element_id, :multiplier, :is_captain)""",
+        [{**r, "gw": gw, "entry_id": entry_id} for r in rows],
+    )
+    conn.commit()
+
+
+def elite_entries_synced(conn: sqlite3.Connection, gw: int) -> set[int]:
+    rows = conn.execute("SELECT DISTINCT entry_id FROM elite_picks WHERE gw = ?", (gw,)).fetchall()
+    return {r["entry_id"] for r in rows}
+
+
+def get_elite_picks(conn: sqlite3.Connection, gw: int) -> list[dict]:
+    rows = conn.execute("SELECT * FROM elite_picks WHERE gw = ?", (gw,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def replace_external_projections(
+    conn: sqlite3.Connection, gw: int, source: str, fetched_at: str, rows: list[dict],
+) -> None:
+    """Each row: {element_id, xp, captain_xp}. Replaces the whole (gw, source)
+    set — a newer fetch supersedes the older one rather than mixing with it."""
+    conn.execute("DELETE FROM external_projections WHERE gw = ? AND source = ?", (gw, source))
+    conn.executemany(
+        """INSERT INTO external_projections (gw, source, element_id, xp, captain_xp, fetched_at)
+           VALUES (:gw, :source, :element_id, :xp, :captain_xp, :fetched_at)""",
+        [{**r, "gw": gw, "source": source, "fetched_at": fetched_at} for r in rows],
+    )
+    conn.commit()
+
+
+def get_external_projections(conn: sqlite3.Connection, gw: int, source: str) -> list[dict]:
+    rows = conn.execute(
+        "SELECT * FROM external_projections WHERE gw = ? AND source = ?", (gw, source)
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def log_recommendation(conn: sqlite3.Connection, row: dict) -> None:
+    """row keys match RECOMMENDATION_DDL's columns."""
+    conn.execute(
+        """INSERT OR REPLACE INTO recommendations
+           (gw, created_at, recommended_id, transfers_json, xi_json, bench_json,
+            captain, vice, xp_delta, sources_json)
+           VALUES (:gw, :created_at, :recommended_id, :transfers_json, :xi_json, :bench_json,
+                   :captain, :vice, :xp_delta, :sources_json)""",
+        row,
+    )
+    conn.commit()
+
+
+def get_latest_recommendation(conn: sqlite3.Connection, gw: int) -> dict | None:
+    """The last recommendation logged for a gameweek — what the post-deadline
+    review compares against what Ollie actually fielded."""
+    row = conn.execute(
+        "SELECT * FROM recommendations WHERE gw = ? ORDER BY created_at DESC LIMIT 1", (gw,)
+    ).fetchone()
+    return dict(row) if row else None
